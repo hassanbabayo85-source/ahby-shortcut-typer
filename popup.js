@@ -1,13 +1,15 @@
 const snippetEl = document.getElementById("snippet");
 const delayEl = document.getElementById("delaySec");
+const typoEl = document.getElementById("typoRate");
 const saveBtn = document.getElementById("saveBtn");
 const statusEl = document.getElementById("status");
 
-chrome.storage.local.get(["savedText", "delaySec"], (res) => {
+chrome.storage.local.get(["savedText", "delaySec", "typoRate"], (res) => {
   if (typeof res.savedText === "string") {
     snippetEl.value = res.savedText;
   }
   delayEl.value = typeof res.delaySec === "number" && res.delaySec >= 0 ? res.delaySec : 0.1;
+  typoEl.value = typeof res.typoRate === "number" && res.typoRate >= 0 ? res.typoRate : 5;
 });
 
 saveBtn.addEventListener("click", () => {
@@ -16,13 +18,22 @@ saveBtn.addEventListener("click", () => {
     delay = 0.1;
   }
 
+  let typo = parseFloat(typoEl.value);
+  if (Number.isNaN(typo) || typo < 0) {
+    typo = 5;
+  }
+  if (typo > 50) {
+    typo = 50;
+  }
+
   chrome.storage.local.set(
     {
       savedText: snippetEl.value,
-      delaySec: delay
+      delaySec: delay,
+      typoRate: typo
     },
     () => {
-      statusEl.textContent = `Saved (${delay}s)`;
+      statusEl.textContent = `Saved (${delay}s, ${typo}% typo)`;
       setTimeout(() => {
         statusEl.textContent = "";
       }, 1500);
