@@ -33,21 +33,44 @@ class RelayTests(unittest.TestCase):
         s, _, d = call(self.base, "/capture", "POST",
                        {"room_id": "r1", "captured_text": "hello", "captured_url": "http://x"})
         self.assertEqual((s, d["chars"]), (200, 5))
-        _, _, st = call(self.base, "/state")
+        _, _, st = call(self.base, "/state?room_id=r1")
         self.assertEqual(st["captured_text"], "hello")
 
     def test_reply_roundtrip_and_reset_on_new_capture(self):
         call(self.base, "/reply", "POST", {"room_id": "r1", "reply_text": "answer"})
-        _, _, d = call(self.base, "/reply")
+        _, _, d = call(self.base, "/reply?room_id=r1")
         self.assertEqual(d["reply_text"], "answer")
         call(self.base, "/capture", "POST", {"room_id": "r1", "captured_text": "new"})
-        _, _, d = call(self.base, "/reply")
+        _, _, d = call(self.base, "/reply?room_id=r1")
         self.assertEqual(d["reply_text"], "")
 
     def test_options_has_cors(self):
         s, h, _ = call(self.base, "/capture", "OPTIONS")
         self.assertEqual(s, 204)
         self.assertEqual(h.get("Access-Control-Allow-Origin"), "*")
+
+    def test_rooms_are_isolated(self):
+        call(self.base, "/capture", "POST", {"room_id": "rA", "captured_text": "from A"})
+        call(self.base, "/capture", "POST", {"room_id": "rB", "captured_text": "from B"})
+        call(self.base, "/reply", "POST", {"room_id": "rA", "reply_text": "reply A"})
+        _, _, a = call(self.base, "/state?room_id=rA")
+        _, _, b = call(self.base, "/state?room_id=rB")
+        self.assertEqual((a["captured_text"], a["reply_text"]), ("from A", "reply A"))
+        self.assertEqual((b["captured_text"], b["reply_text"]), ("from B", ""))
+
+    def test_unknown_room_is_empty_and_not_created(self):
+        _, _, d = call(self.base, "/state?room_id=never-used")
+        self.assertEqual(d["captured_text"], "")
+        self.assertNotIn("never-used", local_relay.ROOMS)
+
+    def test_oversize_body_returns_413(self):
+        big = b'{"captured_text": "' + b"x" * (local_relay.MAX_BODY + 10) + b'"}'
+        req = urllib.request.Request(self.base + "/capture", data=big, method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req, timeout=5)
+        cm.exception.close()
+        self.assertEqual(cm.exception.code, 413)
 
     def test_unknown_path_404(self):
         with self.assertRaises(urllib.error.HTTPError) as cm:

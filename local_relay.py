@@ -4,14 +4,21 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
 STATE_LOCK = threading.Lock()
-STATE = {
-    "room_id": "ahby-room-1",
-    "captured_text": "",
-    "captured_url": "",
-    "captured_at": "",
-    "reply_text": "",
-    "reply_at": "",
-}
+DEFAULT_ROOM = "ahby-room-1"
+MAX_BODY = 2_000_000
+MAX_ROOMS = 50
+ROOMS = {}
+
+
+def _blank(room):
+    return {
+        "room_id": room,
+        "captured_text": "",
+        "captured_url": "",
+        "captured_at": "",
+        "reply_text": "",
+        "reply_at": "",
+    }
 
 HTML_PAGE = """<!doctype html>
 <html lang="en">
@@ -98,6 +105,10 @@ class RelayHandler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, apikey")
         self.end_headers()
 
+    def _json(self, code, obj):
+        self._set_headers(code, "application/json")
+        self.wfile.write(json.dumps(obj).encode("utf-8"))
+
     def do_OPTIONS(self):
         self._set_headers(204)
 
@@ -108,53 +119,63 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.wfile.write(HTML_PAGE.encode("utf-8"))
             return
         if parsed.path in ("/state", "/reply"):
-            self._set_headers(200, "application/json")
+            room = (parse_qs(parsed.query).get("room_id") or [""])[0].strip() or DEFAULT_ROOM
             with STATE_LOCK:
-                snapshot = dict(STATE)
-            self.wfile.write(json.dumps(snapshot).encode("utf-8"))
+                snapshot = dict(ROOMS.get(room) or _blank(room))
+            self._json(200, snapshot)
             return
-        self._set_headers(404, "application/json")
-        self.wfile.write(json.dumps({"error": "Not found"}).encode("utf-8"))
+        self._json(404, {"error": "Not found"})
 
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", "0"))
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._json(400, {"error": "Bad Content-Length"})
+            return
+        if length > MAX_BODY:
+            self._json(413, {"error": "Body too large"})
+            return
         raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
             payload = json.loads(raw.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("JSON body must be an object")
         except Exception:
-            self._set_headers(400, "application/json")
-            self.wfile.write(json.dumps({"error": "Invalid JSON body"}).encode("utf-8"))
+            self._json(400, {"error": "Invalid JSON body"})
             return
 
-        parsed = urlparse(self.path)
-        if parsed.path == "/capture":
-            with STATE_LOCK:
-                STATE["room_id"] = payload.get("room_id") or STATE["room_id"]
-                STATE["captured_text"] = payload.get("captured_text", "")
-                STATE["captured_url"] = payload.get("captured_url", "")
-                STATE["captured_at"] = payload.get("captured_at", "")
-                STATE["reply_text"] = ""
-                STATE["reply_at"] = ""
-            self._set_headers(200, "application/json")
-            self.wfile.write(json.dumps({"ok": True, "chars": len(STATE["captured_text"])}).encode("utf-8"))
+        path = urlparse(self.path).path
+        if path not in ("/capture", "/reply"):
+            self._json(404, {"error": "Not found"})
             return
 
-        if parsed.path == "/reply":
-            with STATE_LOCK:
-                STATE["room_id"] = payload.get("room_id") or STATE["room_id"]
-                STATE["reply_text"] = payload.get("reply_text", "")
-                STATE["reply_at"] = payload.get("reply_at", "")
-            self._set_headers(200, "application/json")
-            self.wfile.write(json.dumps({"ok": True, "chars": len(STATE["reply_text"])}).encode("utf-8"))
+        room = str(payload.get("room_id") or DEFAULT_ROOM).strip()[:100] or DEFAULT_ROOM
+        full = False
+        chars = 0
+        with STATE_LOCK:
+            if room not in ROOMS and len(ROOMS) >= MAX_ROOMS:
+                full = True
+            else:
+                st = ROOMS.setdefault(room, _blank(room))
+                if path == "/capture":
+                    st["captured_text"] = str(payload.get("captured_text", ""))
+                    st["captured_url"] = str(payload.get("captured_url", ""))
+                    st["captured_at"] = str(payload.get("captured_at", ""))
+                    st["reply_text"] = ""
+                    st["reply_at"] = ""
+                    chars = len(st["captured_text"])
+                else:
+                    st["reply_text"] = str(payload.get("reply_text", ""))
+                    st["reply_at"] = str(payload.get("reply_at", ""))
+                    chars = len(st["reply_text"])
+        if full:
+            self._json(429, {"error": "Too many rooms"})
             return
-
-        self._set_headers(404, "application/json")
-        self.wfile.write(json.dumps({"error": "Not found"}).encode("utf-8"))
+        self._json(200, {"ok": True, "chars": chars})
 
     def log_message(self, format, *args):
         print("[LOCAL-RELAY]", format % args)
+
 
 if __name__ == "__main__":
     server = ThreadingHTTPServer(("0.0.0.0", 8787), RelayHandler)
