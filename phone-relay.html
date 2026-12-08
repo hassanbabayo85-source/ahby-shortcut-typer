@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AHBY Relay — Phone Companion</title>
+    <style>
+      body {
+        font-family: system-ui, -apple-system, sans-serif;
+        max-width: 640px;
+        margin: 0 auto;
+        padding: 16px;
+        background-color: #f9fafb;
+        color: #111827;
+      }
+      .card {
+        background: #ffffff;
+        border: 1px solid #e5e7eb;
+        border-radius: 8px;
+        padding: 14px;
+        margin-bottom: 14px;
+      }
+      h2 {
+        margin: 0 0 10px 0;
+        font-size: 18px;
+      }
+      h3 {
+        margin: 0 0 8px 0;
+        font-size: 14px;
+      }
+      .row {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        margin-bottom: 10px;
+      }
+      label {
+        font-size: 12px;
+        font-weight: 600;
+        color: #374151;
+      }
+      input[type="text"],
+      textarea {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 8px 10px;
+        border: 1px solid #d1d5db;
+        border-radius: 6px;
+        font-size: 13px;
+        font-family: inherit;
+      }
+      textarea {
+        min-height: 130px;
+        resize: vertical;
+      }
+      .btn-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      button {
+        padding: 8px 12px;
+        border: none;
+        border-radius: 6px;
+        font-size: 13px;
+        cursor: pointer;
+        font-weight: 600;
+      }
+      .btn-primary {
+        background-color: #2563eb;
+        color: #ffffff;
+      }
+      .btn-success {
+        background-color: #15803d;
+        color: #ffffff;
+      }
+      .btn-secondary {
+        background-color: #4b5563;
+        color: #ffffff;
+      }
+      #status {
+        font-size: 12px;
+        font-weight: 600;
+        min-height: 18px;
+        margin-top: 6px;
+        color: #15803d;
+      }
+      .meta {
+        font-size: 11px;
+        color: #6b7280;
+        margin-bottom: 8px;
+        word-break: break-all;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h2>AHBY Relay (Phone Companion)</h2>
+      <div class="row">
+        <label for="relayUrl">Relay Endpoint URL</label>
+        <input id="relayUrl" type="text" placeholder="https://example.com/relay" />
+      </div>
+      <div class="row">
+        <label for="roomId">Room / Channel ID</label>
+        <input id="roomId" type="text" placeholder="ahby-room-01" />
+      </div>
+      <div class="btn-row">
+        <button id="saveCfgBtn" class="btn-secondary" type="button">Save Connection</button>
+        <button id="pullBtn" class="btn-primary" type="button">Pull Captured Page</button>
+        <button id="copyCapturedBtn" class="btn-secondary" type="button">Copy Captured Text</button>
+      </div>
+      <div id="status"></div>
+    </div>
+
+    <div class="card">
+      <h3>Captured Page Text (From PC)</h3>
+      <div id="capturedMeta" class="meta">No page captured yet.</div>
+      <textarea id="capturedBox" readonly placeholder="Captured page text will appear here..."></textarea>
+    </div>
+
+    <div class="card">
+      <h3>Your Answer / Reply (Type Here &amp; Send to PC)</h3>
+      <textarea id="replyBox" placeholder="Write your answer here calmly, then send to Relay..."></textarea>
+      <div class="btn-row" style="margin-top: 10px;">
+        <button id="sendReplyBtn" class="btn-success" type="button">Send Reply to Relay</button>
+      </div>
+    </div>
+
+    <script>
+      const relayUrlEl = document.getElementById("relayUrl");
+      const roomIdEl = document.getElementById("roomId");
+      const saveCfgBtn = document.getElementById("saveCfgBtn");
+      const pullBtn = document.getElementById("pullBtn");
+      const copyCapturedBtn = document.getElementById("copyCapturedBtn");
+      const sendReplyBtn = document.getElementById("sendReplyBtn");
+      const capturedBox = document.getElementById("capturedBox");
+      const capturedMeta = document.getElementById("capturedMeta");
+      const replyBox = document.getElementById("replyBox");
+      const statusEl = document.getElementById("status");
+
+      function showStatus(msg, isError = false) {
+        statusEl.style.color = isError ? "#dc2626" : "#15803d";
+        statusEl.textContent = msg;
+      }
+
+      function getCleanConfig() {
+        const url = relayUrlEl.value.trim().replace(/\/+$/, "");
+        const room = (roomIdEl.value.trim() || "default");
+        return { url, room };
+      }
+
+      function saveConfig() {
+        const { url, room } = getCleanConfig();
+        localStorage.setItem("ahby_relay_url", url);
+        localStorage.setItem("ahby_relay_room", room);
+        showStatus("Connection saved on phone.");
+      }
+
+      function buildEndpoint(baseUrl, room, action) {
+        const sep = baseUrl.includes("?") ? "&" : "?";
+        return `${baseUrl}${sep}room=${encodeURIComponent(room)}&action=${encodeURIComponent(action)}`;
+      }
+
+      async function pullCaptured() {
+        const { url, room } = getCleanConfig();
+        if (!url) {
+          showStatus("Enter Relay Endpoint URL first.", true);
+          return;
+        }
+        try {
+          const res = await fetch(buildEndpoint(url, room, "get_capture"), { method: "GET" });
+          if (!res.ok) {
+            showStatus(`Pull failed (${res.status})`, true);
+            return;
+          }
+          const data = await res.json();
+          const text = typeof data?.pageText === "string" ? data.pageText : "";
+          capturedBox.value = text;
+          const infoParts = [];
+          if (data?.pageUrl) infoParts.push(`URL: ${data.pageUrl}`);
+          if (data?.capturedAt) infoParts.push(`At: ${data.capturedAt}`);
+          capturedMeta.textContent = infoParts.length > 0 ? infoParts.join(" | ") : "Fetched from relay.";
+          showStatus(`Pulled ${text.length} chars.`);
+        } catch (err) {
+          showStatus("Network error while pulling.", true);
+        }
+      }
+
+      async function sendReply() {
+        const { url, room } = getCleanConfig();
+        if (!url) {
+          showStatus("Enter Relay Endpoint URL first.", true);
+          return;
+        }
+        const replyText = replyBox.value;
+        try {
+          const res = await fetch(buildEndpoint(url, room, "push_reply"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              roomId: room,
+              replyText,
+              updatedAt: new Date().toISOString()
+            })
+          });
+          if (!res.ok) {
+            showStatus(`Send failed (${res.status})`, true);
+            return;
+          }
+          showStatus("Reply sent! Press Ctrl+Shift+Y on PC.");
+        } catch (err) {
+          showStatus("Network error while sending reply.", true);
+        }
+      }
+
+      async function copyCaptured() {
+        const txt = capturedBox.value || "";
+        if (!txt) {
+          showStatus("Nothing to copy yet.", true);
+          return;
+        }
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(txt);
+          } else {
+            capturedBox.select();
+            document.execCommand("copy");
+          }
+          showStatus("Copied captured text to phone clipboard.");
+        } catch (_) {
+          showStatus("Could not copy automatically; select text manually.", true);
+        }
+      }
+
+      relayUrlEl.value = localStorage.getItem("ahby_relay_url") || "";
+      roomIdEl.value = localStorage.getItem("ahby_relay_room") || "";
+      saveCfgBtn.addEventListener("click", saveConfig);
+      pullBtn.addEventListener("click", pullCaptured);
+      copyCapturedBtn.addEventListener("click", copyCaptured);
+      sendReplyBtn.addEventListener("click", sendReply);
+    </script>
+  </body>
+</html>
