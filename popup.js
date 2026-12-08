@@ -2,15 +2,31 @@ const snippetEl = document.getElementById("snippet");
 const delayEl = document.getElementById("delaySec");
 const typoEl = document.getElementById("typoRate");
 const saveBtn = document.getElementById("saveBtn");
-const stopBtn = document.getElementById("stopBtn");
+const pauseBtn = document.getElementById("pauseBtn");
+const continueBtn = document.getElementById("continueBtn");
+const stopTotalBtn = document.getElementById("stopTotalBtn");
 const statusEl = document.getElementById("status");
 
-chrome.storage.local.get(["savedText", "delaySec", "typoRate"], (res) => {
+function setStatus(msg, color = "#15803d") {
+  statusEl.style.color = color;
+  statusEl.textContent = msg;
+  setTimeout(() => {
+    if (statusEl.textContent === msg) {
+      statusEl.textContent = "";
+    }
+  }, 1800);
+}
+
+chrome.storage.local.get(["savedText", "delaySec", "typoRate", "nextIndex", "paused"], (res) => {
   if (typeof res.savedText === "string") {
     snippetEl.value = res.savedText;
   }
   delayEl.value = typeof res.delaySec === "number" && res.delaySec >= 0 ? res.delaySec : 0.1;
   typoEl.value = typeof res.typoRate === "number" && res.typoRate >= 0 ? res.typoRate : 5;
+
+  if (res.paused && typeof res.nextIndex === "number" && res.nextIndex > 0) {
+    setStatus(`Paused at char ${res.nextIndex}`, "#d97706");
+  }
 });
 
 saveBtn.addEventListener("click", () => {
@@ -32,24 +48,57 @@ saveBtn.addEventListener("click", () => {
       savedText: snippetEl.value,
       delaySec: delay,
       typoRate: typo,
-      stopRequested: false
+      paused: false,
+      stopTotalRequested: false,
+      continueRequested: false,
+      nextIndex: 0
     },
     () => {
-      statusEl.style.color = "#15803d";
-      statusEl.textContent = `Saved (${delay}s, ${typo}% typo)`;
-      setTimeout(() => {
-        statusEl.textContent = "";
-      }, 1500);
+      setStatus(`Saved (${delay}s, ${typo}% typo)`, "#15803d");
     }
   );
 });
 
-stopBtn.addEventListener("click", () => {
-  chrome.storage.local.set({ stopRequested: true }, () => {
-    statusEl.style.color = "#dc2626";
-    statusEl.textContent = "Stopping...";
-    setTimeout(() => {
-      statusEl.textContent = "";
-    }, 1500);
-  });
+pauseBtn.addEventListener("click", () => {
+  chrome.storage.local.set(
+    {
+      paused: true,
+      continueRequested: false,
+      stopTotalRequested: false
+    },
+    () => {
+      setStatus("Paused (can Continue)", "#d97706");
+    }
+  );
+});
+
+continueBtn.addEventListener("click", () => {
+  const contId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  chrome.storage.local.set(
+    {
+      paused: false,
+      stopTotalRequested: false,
+      continueRequested: true,
+      continueTriggerId: contId
+    },
+    () => {
+      setStatus("Continuing...", "#15803d");
+    }
+  );
+});
+
+stopTotalBtn.addEventListener("click", () => {
+  const stopId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  chrome.storage.local.set(
+    {
+      paused: false,
+      continueRequested: false,
+      stopTotalRequested: true,
+      stopTotalTriggerId: stopId,
+      nextIndex: 0
+    },
+    () => {
+      setStatus("Stopped totally (reset)", "#dc2626");
+    }
+  );
 });

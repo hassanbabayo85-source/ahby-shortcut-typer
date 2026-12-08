@@ -1,6 +1,33 @@
-chrome.commands.onCommand.addListener(async (command) => {
-  if (command !== "type-saved-text") return;
+const QWERTY_NEIGHBORS = {
+  a: ["s", "q", "w", "z"],
+  b: ["v", "g", "h", "n"],
+  c: ["x", "d", "f", "v"],
+  d: ["s", "e", "r", "f", "c", "x"],
+  e: ["w", "s", "d", "r"],
+  f: ["d", "r", "t", "g", "v", "c"],
+  g: ["f", "t", "y", "h", "b", "v"],
+  h: ["g", "y", "u", "j", "n", "b"],
+  i: ["u", "j", "k", "o"],
+  j: ["h", "u", "i", "k", "m", "n"],
+  k: ["j", "i", "o", "l", "m"],
+  l: ["k", "o", "p"],
+  m: ["n", "j", "k"],
+  n: ["b", "h", "j", "m"],
+  o: ["i", "k", "l", "p"],
+  p: ["o", "l"],
+  q: ["w", "a"],
+  r: ["e", "d", "f", "t"],
+  s: ["a", "w", "e", "d", "x", "z"],
+  t: ["r", "f", "g", "y"],
+  u: ["y", "h", "j", "i"],
+  v: ["c", "f", "g", "b"],
+  w: ["q", "a", "s", "e"],
+  x: ["z", "s", "d", "c"],
+  y: ["t", "g", "h", "u"],
+  z: ["a", "s", "x"]
+};
 
+async function runTyperOnActiveTab(startAtIndex = 0) {
   try {
     const { savedText, delaySec, typoRate } = await chrome.storage.local.get([
       "savedText",
@@ -8,6 +35,15 @@ chrome.commands.onCommand.addListener(async (command) => {
       "typoRate"
     ]);
     if (typeof savedText !== "string" || savedText.length === 0) return;
+
+    const safeStart =
+      typeof startAtIndex === "number" && startAtIndex >= 0
+        ? Math.min(startAtIndex, savedText.length)
+        : 0;
+    if (safeStart >= savedText.length) {
+      await chrome.storage.local.set({ paused: false, nextIndex: 0 });
+      return;
+    }
 
     const baseSec = typeof delaySec === "number" && delaySec >= 0 ? delaySec : 0.1;
     const baseDelayMs = baseSec * 1000;
@@ -18,11 +54,17 @@ chrome.commands.onCommand.addListener(async (command) => {
     if (!tab.url.startsWith("http://") && !tab.url.startsWith("https://")) return;
 
     const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await chrome.storage.local.set({ stopRequested: false, activeRunId: runId });
+    await chrome.storage.local.set({
+      paused: false,
+      stopTotalRequested: false,
+      continueRequested: false,
+      activeRunId: runId,
+      nextIndex: safeStart
+    });
 
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: async (text, delayMs, typoPercent, currentRunId) => {
+      func: async (text, delayMs, typoPercent, currentRunId, initialIndex, neighborsMap) => {
         const el = document.activeElement;
         if (!el) return;
 
@@ -32,56 +74,41 @@ chrome.commands.onCommand.addListener(async (command) => {
 
         el.focus();
 
-        let shouldStop = false;
+        let exitMode = null; // "pause" | "stop_total" | "superseded" | null
+
         const onStorageChange = (changes, areaName) => {
           if (areaName !== "local") return;
-          if (changes.stopRequested && changes.stopRequested.newValue === true) {
-            shouldStop = true;
-          }
-          if (changes.activeRunId && changes.activeRunId.newValue !== currentRunId) {
-            shouldStop = true;
+          if (changes.stopTotalRequested && changes.stopTotalRequested.newValue === true) {
+            exitMode = "stop_total";
+          } else if (changes.paused && changes.paused.newValue === true) {
+            exitMode = "pause";
+          } else if (changes.activeRunId && changes.activeRunId.newValue !== currentRunId) {
+            exitMode = "superseded";
           }
         };
 
         chrome.storage.onChanged.addListener(onStorageChange);
 
-        const checkStopped = async () => {
-          if (shouldStop) return true;
-          const state = await chrome.storage.local.get(["stopRequested", "activeRunId"]);
-          if (state.stopRequested === true || state.activeRunId !== currentRunId) {
-            shouldStop = true;
-            return true;
+        const checkControlState = async () => {
+          if (exitMode) return exitMode;
+          const state = await chrome.storage.local.get([
+            "paused",
+            "stopTotalRequested",
+            "activeRunId"
+          ]);
+          if (state.stopTotalRequested === true) {
+            exitMode = "stop_total";
+            return exitMode;
           }
-          return false;
-        };
-
-        const qwertyNeighbors = {
-          a: ["s", "q", "w", "z"],
-          b: ["v", "g", "h", "n"],
-          c: ["x", "d", "f", "v"],
-          d: ["s", "e", "r", "f", "c", "x"],
-          e: ["w", "s", "d", "r"],
-          f: ["d", "r", "t", "g", "v", "c"],
-          g: ["f", "t", "y", "h", "b", "v"],
-          h: ["g", "y", "u", "j", "n", "b"],
-          i: ["u", "j", "k", "o"],
-          j: ["h", "u", "i", "k", "m", "n"],
-          k: ["j", "i", "o", "l", "m"],
-          l: ["k", "o", "p"],
-          m: ["n", "j", "k"],
-          n: ["b", "h", "j", "m"],
-          o: ["i", "k", "l", "p"],
-          p: ["o", "l"],
-          q: ["w", "a"],
-          r: ["e", "d", "f", "t"],
-          s: ["a", "w", "e", "d", "x", "z"],
-          t: ["r", "f", "g", "y"],
-          u: ["y", "h", "j", "i"],
-          v: ["c", "f", "g", "b"],
-          w: ["q", "a", "s", "e"],
-          x: ["z", "s", "d", "c"],
-          y: ["t", "g", "h", "u"],
-          z: ["a", "s", "x"]
+          if (state.paused === true) {
+            exitMode = "pause";
+            return exitMode;
+          }
+          if (state.activeRunId !== currentRunId) {
+            exitMode = "superseded";
+            return exitMode;
+          }
+          return null;
         };
 
         const setNativeValue = (element, newVal) => {
@@ -150,16 +177,19 @@ chrome.commands.onCommand.addListener(async (command) => {
 
         const pickTypoChar = (ch) => {
           const lower = ch.toLowerCase();
-          const neighbors = qwertyNeighbors[lower];
+          const neighbors = neighborsMap[lower];
           if (!neighbors || neighbors.length === 0) return null;
           const candidate = neighbors[Math.floor(Math.random() * neighbors.length)];
           return ch !== lower ? candidate.toUpperCase() : candidate;
         };
 
+        let i = initialIndex;
         try {
-          for (const ch of text) {
-            if (await checkStopped()) break;
+          for (; i < text.length; i++) {
+            const mode = await checkControlState();
+            if (mode) break;
 
+            const ch = text[i];
             const shouldTypo =
               typoPercent > 0 &&
               ch !== "\n" &&
@@ -172,10 +202,10 @@ chrome.commands.onCommand.addListener(async (command) => {
             if (wrongChar) {
               insertChar(wrongChar);
               await sleepJitter(Math.max(delayMs * 1.4, 80));
-              if (await checkStopped()) break;
+              if (await checkControlState()) break;
               pressBackspace();
               await sleepJitter(Math.max(delayMs * 0.8, 45));
-              if (await checkStopped()) break;
+              if (await checkControlState()) break;
             }
 
             insertChar(ch);
@@ -183,13 +213,47 @@ chrome.commands.onCommand.addListener(async (command) => {
           }
 
           el.dispatchEvent(new Event("change", { bubbles: true }));
+
+          const finalMode = await checkControlState();
+          if (finalMode === "stop_total") {
+            await chrome.storage.local.set({ paused: false, nextIndex: 0 });
+          } else if (finalMode === "pause") {
+            await chrome.storage.local.set({ paused: true, nextIndex: i });
+          } else if (finalMode !== "superseded") {
+            await chrome.storage.local.set({ paused: false, nextIndex: 0 });
+          }
         } finally {
           chrome.storage.onChanged.removeListener(onStorageChange);
         }
       },
-      args: [savedText, baseDelayMs, ratePct, runId]
+      args: [savedText, baseDelayMs, ratePct, runId, safeStart, QWERTY_NEIGHBORS]
     });
   } catch (_) {
     // Ignore restricted pages or injection errors cleanly
+  }
+}
+
+chrome.commands.onCommand.addListener(async (command) => {
+  if (command !== "type-saved-text") return;
+  const state = await chrome.storage.local.get(["paused", "nextIndex"]);
+  if (state.paused === true && typeof state.nextIndex === "number" && state.nextIndex > 0) {
+    await runTyperOnActiveTab(state.nextIndex);
+  } else {
+    await runTyperOnActiveTab(0);
+  }
+});
+
+chrome.storage.onChanged.addListener(async (changes, areaName) => {
+  if (areaName !== "local") return;
+
+  if (changes.stopTotalRequested && changes.stopTotalRequested.newValue === true) {
+    await chrome.storage.local.set({ paused: false, nextIndex: 0 });
+    return;
+  }
+
+  if (changes.continueRequested && changes.continueRequested.newValue === true) {
+    const state = await chrome.storage.local.get(["nextIndex"]);
+    const resumeAt = typeof state.nextIndex === "number" && state.nextIndex > 0 ? state.nextIndex : 0;
+    await runTyperOnActiveTab(resumeAt);
   }
 });

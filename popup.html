@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <style>
       body {
-        width: 360px;
+        width: 380px;
         font-family: system-ui, -apple-system, sans-serif;
         padding: 12px;
         margin: 0;
@@ -30,19 +30,31 @@
       .actions {
         margin-top: 12px;
         display: flex;
-        justify-content: space-between;
-        align-items: center;
+        flex-direction: column;
         gap: 8px;
       }
       .btn-group {
         display: flex;
+        flex-wrap: wrap;
         gap: 8px;
       }
       button {
-        padding: 6px 12px;
+        padding: 6px 10px;
         cursor: pointer;
       }
-      #stopBtn {
+      #pauseBtn {
+        background-color: #d97706;
+        color: #ffffff;
+        border: none;
+        border-radius: 4px;
+      }
+      #continueBtn {
+        background-color: #15803d;
+        color: #ffffff;
+        border: none;
+        border-radius: 4px;
+      }
+      #stopTotalBtn {
         background-color: #dc2626;
         color: #ffffff;
         border: none;
@@ -51,6 +63,7 @@
       #status {
         font-size: 12px;
         color: #15803d;
+        min-height: 16px;
       }
       .hint {
         margin-top: 10px;
@@ -76,13 +89,15 @@
     <div class="actions">
       <div class="btn-group">
         <button id="saveBtn" type="button">Save Settings</button>
-        <button id="stopBtn" type="button">Stop</button>
+        <button id="pauseBtn" type="button">Stop (Pause)</button>
+        <button id="continueBtn" type="button">Continue</button>
+        <button id="stopTotalBtn" type="button">Stop Totally</button>
       </div>
       <span id="status"></span>
     </div>
 
     <p class="hint">
-      Click inside the target field on the page, then press <strong>Ctrl+Shift+Y</strong>.
+      Click inside the target field on the page, then press <strong>Ctrl+Shift+Y</strong> to start/resume.
     </p>
     <script src="popup.js"></script>
   </body>
