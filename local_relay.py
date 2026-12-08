@@ -126,6 +126,8 @@ class RelayHandler(BaseHTTPRequestHandler):
             STATE["captured_text"] = payload.get("captured_text", "")
             STATE["captured_url"] = payload.get("captured_url", "")
             STATE["captured_at"] = payload.get("captured_at", "")
+            STATE["reply_text"] = ""
+            STATE["reply_at"] = ""
             self._set_headers(200, "application/json")
             self.wfile.write(json.dumps({"ok": True, "chars": len(STATE["captured_text"])}).encode("utf-8"))
             return
