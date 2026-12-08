@@ -72,6 +72,38 @@ class RelayTests(unittest.TestCase):
         cm.exception.close()
         self.assertEqual(cm.exception.code, 413)
 
+    def _status(self, path, method="GET", headers=None, body=None):
+        h = {"Content-Type": "application/json"}
+        h.update(headers or {})
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            e.close()
+            return e.code
+
+    def test_token_enforced_when_set(self):
+        old = local_relay.TOKEN
+        local_relay.TOKEN = "s3cret"
+        try:
+            self.assertEqual(self._status("/state?room_id=r1"), 401)
+            self.assertEqual(self._status("/capture", "POST", body={"captured_text": "x"}), 401)
+            self.assertEqual(self._status("/state?room_id=r1", headers={"X-Relay-Token": "wrong"}), 401)
+            self.assertEqual(self._status("/state?room_id=r1", headers={"X-Relay-Token": "s3cret"}), 200)
+            self.assertEqual(self._status("/state?room_id=r1", headers={"Authorization": "Bearer s3cret"}), 200)
+            self.assertEqual(self._status("/capture", "POST", headers={"X-Relay-Token": "s3cret"},
+                                          body={"room_id": "r1", "captured_text": "x"}), 200)
+            self.assertEqual(self._status("/capture", "OPTIONS"), 204)
+            self.assertEqual(self._status("/"), 200)
+        finally:
+            local_relay.TOKEN = old
+
+    def test_no_token_means_open(self):
+        self.assertEqual(local_relay.TOKEN, "")
+        self.assertEqual(self._status("/state?room_id=r1"), 200)
+
     def test_unknown_path_404(self):
         with self.assertRaises(urllib.error.HTTPError) as cm:
             call(self.base, "/nope")

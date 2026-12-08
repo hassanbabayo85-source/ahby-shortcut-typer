@@ -1,4 +1,6 @@
+import hmac
 import json
+import os
 import threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -7,6 +9,7 @@ STATE_LOCK = threading.Lock()
 DEFAULT_ROOM = "ahby-room-1"
 MAX_BODY = 2_000_000
 MAX_ROOMS = 50
+TOKEN = os.environ.get("AHBY_RELAY_TOKEN", "")
 ROOMS = {}
 
 
@@ -102,12 +105,25 @@ class RelayHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, apikey")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, apikey, X-Relay-Token")
         self.end_headers()
 
     def _json(self, code, obj):
         self._set_headers(code, "application/json")
         self.wfile.write(json.dumps(obj).encode("utf-8"))
+
+    def _authorized(self):
+        if not TOKEN:
+            return True
+        supplied = self.headers.get("X-Relay-Token", "")
+        if not supplied:
+            auth = self.headers.get("Authorization", "")
+            if auth.startswith("Bearer "):
+                supplied = auth[7:]
+        if hmac.compare_digest(supplied.encode("utf-8"), TOKEN.encode("utf-8")):
+            return True
+        self._json(401, {"error": "Unauthorized"})
+        return False
 
     def do_OPTIONS(self):
         self._set_headers(204)
@@ -119,6 +135,8 @@ class RelayHandler(BaseHTTPRequestHandler):
             self.wfile.write(HTML_PAGE.encode("utf-8"))
             return
         if parsed.path in ("/state", "/reply"):
+            if not self._authorized():
+                return
             room = (parse_qs(parsed.query).get("room_id") or [""])[0].strip() or DEFAULT_ROOM
             with STATE_LOCK:
                 snapshot = dict(ROOMS.get(room) or _blank(room))
@@ -127,6 +145,8 @@ class RelayHandler(BaseHTTPRequestHandler):
         self._json(404, {"error": "Not found"})
 
     def do_POST(self):
+        if not self._authorized():
+            return
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
