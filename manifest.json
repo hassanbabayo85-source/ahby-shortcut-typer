@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "AHBY Shortcut Typer",
+  "version": "1.0.0",
+  "description": "Type saved text at a configurable per-character delay via keyboard shortcut into the focused element.",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "commands": {
+    "type-saved-text": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+Y",
+        "mac": "Command+Shift+Y"
+      },
+      "description": "Type saved text into the focused input or editable element"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}
