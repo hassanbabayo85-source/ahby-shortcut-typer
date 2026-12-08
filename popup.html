@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <style>
       body {
-        width: 380px;
+        width: 390px;
         font-family: system-ui, -apple-system, sans-serif;
         padding: 12px;
         margin: 0;
@@ -17,15 +17,37 @@
         font-size: 13px;
       }
       .row {
-        margin-top: 10px;
+        margin-top: 8px;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
       }
+      input[type="number"],
+      input[type="text"] {
+        padding: 4px 6px;
+        font-size: 12px;
+      }
       input[type="number"] {
         width: 90px;
-        padding: 4px 6px;
+      }
+      input[type="text"] {
+        width: 215px;
+      }
+      .section-title {
+        margin-top: 12px;
+        padding-top: 8px;
+        border-top: 1px solid #e5e7eb;
+        font-size: 12px;
+        font-weight: 700;
+        color: #111827;
+      }
+      .checkbox-row {
+        margin-top: 8px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
       }
       .actions {
         margin-top: 12px;
@@ -67,14 +89,15 @@
       }
       .hint {
         margin-top: 10px;
-        font-size: 12px;
+        font-size: 11px;
         color: #4b5563;
+        line-height: 1.4;
       }
     </style>
   </head>
   <body>
-    <label for="snippet"><strong>Text to type:</strong></label>
-    <textarea id="snippet" rows="6" placeholder="Paste or enter the text to type..."></textarea>
+    <label for="snippet"><strong>Text to type (fallback / local):</strong></label>
+    <textarea id="snippet" rows="4" placeholder="Paste or enter the text to type..."></textarea>
 
     <div class="row">
       <label for="delaySec"><strong>Delay per character (sec):</strong></label>
@@ -84,6 +107,23 @@
     <div class="row">
       <label for="typoRate"><strong>Typo &amp; self-correct (%):</strong></label>
       <input id="typoRate" type="number" step="1" min="0" max="50" value="5" />
+    </div>
+
+    <div class="section-title">Relay Sync (Optional)</div>
+
+    <div class="row">
+      <label for="relayUrl">Relay Endpoint URL:</label>
+      <input id="relayUrl" type="text" placeholder="https://example.com/relay" />
+    </div>
+
+    <div class="row">
+      <label for="relayRoomId">Room / Channel ID:</label>
+      <input id="relayRoomId" type="text" placeholder="ahby-room-01" />
+    </div>
+
+    <div class="checkbox-row">
+      <input id="syncFromCloud" type="checkbox" checked />
+      <label for="syncFromCloud">Pull latest text from Relay on <strong>Ctrl+Shift+Y</strong></label>
     </div>
 
     <div class="actions">
@@ -97,7 +137,8 @@
     </div>
 
     <p class="hint">
-      Click inside the target field on the page, then press <strong>Ctrl+Shift+Y</strong> to start/resume.
+      <strong>Alt+Shift+C</strong>: Stealth-copy full page text to Relay.<br />
+      <strong>Ctrl+Shift+Y</strong>: Fetch latest text (if enabled) &amp; type into focused field.
     </p>
     <script src="popup.js"></script>
   </body>

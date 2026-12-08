@@ -1,6 +1,9 @@
 const snippetEl = document.getElementById("snippet");
 const delayEl = document.getElementById("delaySec");
 const typoEl = document.getElementById("typoRate");
+const relayUrlEl = document.getElementById("relayUrl");
+const relayRoomIdEl = document.getElementById("relayRoomId");
+const syncFromCloudEl = document.getElementById("syncFromCloud");
 const saveBtn = document.getElementById("saveBtn");
 const pauseBtn = document.getElementById("pauseBtn");
 const continueBtn = document.getElementById("continueBtn");
@@ -14,20 +17,35 @@ function setStatus(msg, color = "#15803d") {
     if (statusEl.textContent === msg) {
       statusEl.textContent = "";
     }
-  }, 1800);
+  }, 2000);
 }
 
-chrome.storage.local.get(["savedText", "delaySec", "typoRate", "nextIndex", "paused"], (res) => {
-  if (typeof res.savedText === "string") {
-    snippetEl.value = res.savedText;
-  }
-  delayEl.value = typeof res.delaySec === "number" && res.delaySec >= 0 ? res.delaySec : 0.1;
-  typoEl.value = typeof res.typoRate === "number" && res.typoRate >= 0 ? res.typoRate : 5;
+chrome.storage.local.get(
+  [
+    "savedText",
+    "delaySec",
+    "typoRate",
+    "nextIndex",
+    "paused",
+    "relayUrl",
+    "relayRoomId",
+    "syncFromCloud"
+  ],
+  (res) => {
+    if (typeof res.savedText === "string") {
+      snippetEl.value = res.savedText;
+    }
+    delayEl.value = typeof res.delaySec === "number" && res.delaySec >= 0 ? res.delaySec : 0.1;
+    typoEl.value = typeof res.typoRate === "number" && res.typoRate >= 0 ? res.typoRate : 5;
+    if (typeof res.relayUrl === "string") relayUrlEl.value = res.relayUrl;
+    if (typeof res.relayRoomId === "string") relayRoomIdEl.value = res.relayRoomId;
+    syncFromCloudEl.checked = typeof res.syncFromCloud === "boolean" ? res.syncFromCloud : true;
 
-  if (res.paused && typeof res.nextIndex === "number" && res.nextIndex > 0) {
-    setStatus(`Paused at char ${res.nextIndex}`, "#d97706");
+    if (res.paused && typeof res.nextIndex === "number" && res.nextIndex > 0) {
+      setStatus(`Paused at char ${res.nextIndex}`, "#d97706");
+    }
   }
-});
+);
 
 saveBtn.addEventListener("click", () => {
   let delay = parseFloat(delayEl.value);
@@ -43,11 +61,17 @@ saveBtn.addEventListener("click", () => {
     typo = 50;
   }
 
+  const cleanUrl = relayUrlEl.value.trim().replace(/\/+$/, "");
+  const cleanRoom = relayRoomIdEl.value.trim();
+
   chrome.storage.local.set(
     {
       savedText: snippetEl.value,
       delaySec: delay,
       typoRate: typo,
+      relayUrl: cleanUrl,
+      relayRoomId: cleanRoom,
+      syncFromCloud: syncFromCloudEl.checked,
       paused: false,
       stopTotalRequested: false,
       continueRequested: false,

@@ -27,20 +27,141 @@ const QWERTY_NEIGHBORS = {
   z: ["a", "s", "x"]
 };
 
-async function runTyperOnActiveTab(startAtIndex = 0) {
+function buildRelayUrl(baseUrl, roomId, action) {
+  const cleanBase = (baseUrl || "").trim().replace(/\/+$/, "");
+  if (!cleanBase) return null;
+  const cleanRoom = encodeURIComponent((roomId || "default").trim() || "default");
+  const sep = cleanBase.includes("?") ? "&" : "?";
+  return `${cleanBase}${sep}room=${cleanRoom}&action=${encodeURIComponent(action)}`;
+}
+
+async function pullTextFromRelay(relayUrl, relayRoomId, fallbackText) {
+  const endpoint = buildRelayUrl(relayUrl, relayRoomId, "pull");
+  if (!endpoint) return fallbackText;
+
   try {
-    const { savedText, delaySec, typoRate } = await chrome.storage.local.get([
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3500);
+    const res = await fetch(endpoint, { method: "GET", signal: controller.signal });
+    clearTimeout(timer);
+    if (!res.ok) return fallbackText;
+
+    const contentType = res.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      const data = await res.json();
+      const candidate =
+        typeof data?.replyText === "string"
+          ? data.replyText
+          : typeof data?.text === "string"
+          ? data.text
+          : null;
+      if (candidate && candidate.length > 0) {
+        return candidate;
+      }
+      return fallbackText;
+    }
+
+    const rawText = await res.text();
+    return rawText && rawText.length > 0 ? rawText : fallbackText;
+  } catch (_) {
+    return fallbackText;
+  }
+}
+
+async function pushCapturedPageToRelay(relayUrl, relayRoomId, pageUrl, pageText) {
+  const endpoint = buildRelayUrl(relayUrl, relayRoomId, "capture");
+  if (!endpoint) return;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        roomId: (relayRoomId || "default").trim() || "default",
+        pageUrl,
+        pageText,
+        capturedAt: new Date().toISOString()
+      }),
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+  } catch (_) {
+    // Ignore network or relay errors cleanly
+  }
+}
+
+async function capturePageTextStealthily() {
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.id || typeof tab.url !== "string") return;
+    if (!tab.url.startsWith("http://") && !tab.url.startsWith("https://")) return;
+
+    const results = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        const raw = document.body ? document.body.innerText || "" : "";
+        return raw.replace(/\n{3,}/g, "\n\n").trim();
+      }
+    });
+
+    const pageText = results?.[0]?.result;
+    if (typeof pageText !== "string" || pageText.length === 0) return;
+
+    const { relayUrl, relayRoomId } = await chrome.storage.local.get([
+      "relayUrl",
+      "relayRoomId"
+    ]);
+
+    await chrome.storage.local.set({
+      lastCapturedPageText: pageText,
+      lastCapturedPageUrl: tab.url,
+      lastCapturedAt: Date.now()
+    });
+
+    if (relayUrl) {
+      await pushCapturedPageToRelay(relayUrl, relayRoomId, tab.url, pageText);
+    }
+  } catch (_) {
+    // Ignore restricted pages or injection errors cleanly
+  }
+}
+
+async function runTyperOnActiveTab(startAtIndex = 0, forcePullRelay = false) {
+  try {
+    const {
+      savedText,
+      delaySec,
+      typoRate,
+      relayUrl,
+      relayRoomId,
+      syncFromCloud
+    } = await chrome.storage.local.get([
       "savedText",
       "delaySec",
-      "typoRate"
+      "typoRate",
+      "relayUrl",
+      "relayRoomId",
+      "syncFromCloud"
     ]);
-    if (typeof savedText !== "string" || savedText.length === 0) return;
+
+    let textToType = typeof savedText === "string" ? savedText : "";
+
+    if (forcePullRelay && syncFromCloud !== false && relayUrl) {
+      textToType = await pullTextFromRelay(relayUrl, relayRoomId, textToType);
+      if (textToType && textToType !== savedText) {
+        await chrome.storage.local.set({ savedText: textToType });
+      }
+    }
+
+    if (typeof textToType !== "string" || textToType.length === 0) return;
 
     const safeStart =
       typeof startAtIndex === "number" && startAtIndex >= 0
-        ? Math.min(startAtIndex, savedText.length)
+        ? Math.min(startAtIndex, textToType.length)
         : 0;
-    if (safeStart >= savedText.length) {
+    if (safeStart >= textToType.length) {
       await chrome.storage.local.set({ paused: false, nextIndex: 0 });
       return;
     }
@@ -74,7 +195,7 @@ async function runTyperOnActiveTab(startAtIndex = 0) {
 
         el.focus();
 
-        let exitMode = null; // "pause" | "stop_total" | "superseded" | null
+        let exitMode = null;
 
         const onStorageChange = (changes, areaName) => {
           if (areaName !== "local") return;
@@ -226,7 +347,7 @@ async function runTyperOnActiveTab(startAtIndex = 0) {
           chrome.storage.onChanged.removeListener(onStorageChange);
         }
       },
-      args: [savedText, baseDelayMs, ratePct, runId, safeStart, QWERTY_NEIGHBORS]
+      args: [textToType, baseDelayMs, ratePct, runId, safeStart, QWERTY_NEIGHBORS]
     });
   } catch (_) {
     // Ignore restricted pages or injection errors cleanly
@@ -234,12 +355,18 @@ async function runTyperOnActiveTab(startAtIndex = 0) {
 }
 
 chrome.commands.onCommand.addListener(async (command) => {
-  if (command !== "type-saved-text") return;
-  const state = await chrome.storage.local.get(["paused", "nextIndex"]);
-  if (state.paused === true && typeof state.nextIndex === "number" && state.nextIndex > 0) {
-    await runTyperOnActiveTab(state.nextIndex);
-  } else {
-    await runTyperOnActiveTab(0);
+  if (command === "capture-page-to-cloud") {
+    await capturePageTextStealthily();
+    return;
+  }
+
+  if (command === "type-saved-text") {
+    const state = await chrome.storage.local.get(["paused", "nextIndex"]);
+    if (state.paused === true && typeof state.nextIndex === "number" && state.nextIndex > 0) {
+      await runTyperOnActiveTab(state.nextIndex, false);
+    } else {
+      await runTyperOnActiveTab(0, true);
+    }
   }
 });
 
@@ -254,6 +381,6 @@ chrome.storage.onChanged.addListener(async (changes, areaName) => {
   if (changes.continueRequested && changes.continueRequested.newValue === true) {
     const state = await chrome.storage.local.get(["nextIndex"]);
     const resumeAt = typeof state.nextIndex === "number" && state.nextIndex > 0 ? state.nextIndex : 0;
-    await runTyperOnActiveTab(resumeAt);
+    await runTyperOnActiveTab(resumeAt, false);
   }
 });
