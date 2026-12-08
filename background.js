@@ -1,3 +1,8 @@
+const DEFAULT_LOCAL_RELAY_URL = "http://192.168.0.5:8787";
+const DEFAULT_SUPABASE_URL = "https://nfbeanlpcuvlqxvtkpcy.supabase.co";
+const DEFAULT_SUPABASE_KEY = "sb_publishable_d6O6EsNwjkbULUjFXUROsQ_pp8sXBsM";
+const DEFAULT_ROOM_ID = "ahby-room-1";
+
 const QWERTY_NEIGHBORS = {
   a: ["s", "q", "w", "z"],
   b: ["v", "g", "h", "n"],
@@ -27,360 +32,333 @@ const QWERTY_NEIGHBORS = {
   z: ["a", "s", "x"]
 };
 
-function buildRelayUrl(baseUrl, roomId, action) {
-  const cleanBase = (baseUrl || "").trim().replace(/\/+$/, "");
-  if (!cleanBase) return null;
-  const cleanRoom = encodeURIComponent((roomId || "default").trim() || "default");
-  const sep = cleanBase.includes("?") ? "&" : "?";
-  return `${cleanBase}${sep}room=${cleanRoom}&action=${encodeURIComponent(action)}`;
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function pullTextFromRelay(relayUrl, relayRoomId, fallbackText) {
-  const endpoint = buildRelayUrl(relayUrl, relayRoomId, "pull");
-  if (!endpoint) return fallbackText;
+async function getRelayConfig() {
+  const data = await chrome.storage.local.get({
+    localRelayUrl: DEFAULT_LOCAL_RELAY_URL,
+    supabaseUrl: DEFAULT_SUPABASE_URL,
+    supabaseKey: DEFAULT_SUPABASE_KEY,
+    roomId: DEFAULT_ROOM_ID
+  });
+  return {
+    localRelayUrl:
+      data.localRelayUrl !== undefined
+        ? String(data.localRelayUrl).trim().replace(/\/+$/, "")
+        : DEFAULT_LOCAL_RELAY_URL,
+    supabaseUrl: (data.supabaseUrl || DEFAULT_SUPABASE_URL).trim().replace(/\/+$/, ""),
+    supabaseKey: (data.supabaseKey || DEFAULT_SUPABASE_KEY).trim(),
+    roomId: (data.roomId || DEFAULT_ROOM_ID).trim() || DEFAULT_ROOM_ID
+  };
+}
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-    const res = await fetch(endpoint, { method: "GET", signal: controller.signal });
-    clearTimeout(timer);
-    if (!res.ok) return fallbackText;
+async function pushCaptureToLocalRelay(localRelayUrl, roomId, extracted) {
+  const response = await fetch(`${localRelayUrl}/capture`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      room_id: roomId,
+      captured_text: extracted.text,
+      captured_url: extracted.url,
+      captured_at: new Date().toISOString()
+    })
+  });
 
-    const contentType = res.headers.get("content-type") || "";
-    if (contentType.includes("application/json")) {
-      const data = await res.json();
-      const candidate =
-        typeof data?.replyText === "string"
-          ? data.replyText
-          : typeof data?.text === "string"
-          ? data.text
-          : null;
-      if (candidate && candidate.length > 0) {
-        return candidate;
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Local relay HTTP ${response.status}: ${errText}`);
+  }
+}
+
+async function pullReplyFromLocalRelay(localRelayUrl, roomId) {
+  const response = await fetch(
+    `${localRelayUrl}/reply?room_id=${encodeURIComponent(roomId)}`,
+    {
+      method: "GET",
+      headers: {
+        Accept: "application/json"
       }
-      return fallbackText;
     }
+  );
 
-    const rawText = await res.text();
-    return rawText && rawText.length > 0 ? rawText : fallbackText;
-  } catch (_) {
-    return fallbackText;
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Local relay HTTP ${response.status}: ${errText}`);
   }
+
+  const data = await response.json();
+  return (data && (data.reply_text ?? data.replyText)) || "";
 }
 
-async function pushCapturedPageToRelay(relayUrl, relayRoomId, pageUrl, pageText) {
-  const endpoint = buildRelayUrl(relayUrl, relayRoomId, "capture");
-  if (!endpoint) return;
-
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        roomId: (relayRoomId || "default").trim() || "default",
-        pageUrl,
-        pageText,
-        capturedAt: new Date().toISOString()
-      }),
-      signal: controller.signal
-    });
-    clearTimeout(timer);
-  } catch (_) {
-    // Ignore network or relay errors cleanly
+async function upsertRelaySession(patchFields) {
+  const { supabaseUrl, supabaseKey, roomId } = await getRelayConfig();
+  if (!supabaseUrl || !supabaseKey) {
+    throw new Error("Missing Supabase URL or key");
   }
+
+  const url = `${supabaseUrl}/rest/v1/relay_sessions?on_conflict=room_id`;
+  const payload = Object.assign({ room_id: roomId }, patchFields);
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      apikey: supabaseKey,
+      Authorization: `Bearer ${supabaseKey}`,
+      "Content-Type": "application/json",
+      Prefer: "resolution=merge-duplicates,return=representation"
+    },
+    body: JSON.stringify(payload)
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Supabase HTTP ${response.status}: ${errText}`);
+  }
+
+  const rows = await response.json();
+  return rows[0] || payload;
 }
 
-async function capturePageTextStealthily() {
-  try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id || typeof tab.url !== "string") return;
-    if (!tab.url.startsWith("http://") && !tab.url.startsWith("https://")) return;
+async function fetchRelaySession() {
+  const { supabaseUrl, supabaseKey, roomId } = await getRelayConfig();
+  if (!supabaseUrl || !supabaseKey) {
+    throw new Error("Missing Supabase URL or key");
+  }
 
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: () => {
-        const raw = document.body ? document.body.innerText || "" : "";
-        return raw.replace(/\n{3,}/g, "\n\n").trim();
-      }
+  const url = `${supabaseUrl}/rest/v1/relay_sessions?room_id=eq.${encodeURIComponent(roomId)}&select=*`;
+  const response = await fetch(url, {
+    method: "GET",
+    headers: {
+      apikey: supabaseKey,
+      Authorization: `Bearer ${supabaseKey}`,
+      Accept: "application/json"
+    }
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Supabase HTTP ${response.status}: ${errText}`);
+  }
+
+  const rows = await response.json();
+  return rows[0] || null;
+}
+
+async function extractPageTextInTab(tabId) {
+  const [{ result }] = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => {
+      const clone = document.body ? document.body.cloneNode(true) : null;
+      if (!clone) return { text: "", url: location.href };
+      clone.querySelectorAll("script, style, noscript, iframe").forEach((el) => el.remove());
+      const raw = (clone.innerText || clone.textContent || "").replace(/\s+/g, " ").trim();
+      return { text: raw.slice(0, 12000), url: location.href };
+    }
+  });
+  return result || { text: "", url: "" };
+}
+
+async function handleStealthCapture() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || !tab.id) {
+    throw new Error("No active tab found");
+  }
+  const extracted = await extractPageTextInTab(tab.id);
+  const { localRelayUrl, roomId } = await getRelayConfig();
+
+  await chrome.storage.local.set({
+    lastCapturedText: extracted.text,
+    lastCapturedUrl: extracted.url,
+    lastCapturedAt: new Date().toISOString()
+  });
+
+  let source = "supabase";
+  if (localRelayUrl) {
+    try {
+      await pushCaptureToLocalRelay(localRelayUrl, roomId, extracted);
+      source = "local-wifi";
+    } catch (localErr) {
+      await upsertRelaySession({
+        captured_page_text: extracted.text,
+        captured_page_url: extracted.url,
+        captured_at: new Date().toISOString()
+      });
+      source = "supabase-fallback";
+    }
+  } else {
+    await upsertRelaySession({
+      captured_page_text: extracted.text,
+      captured_page_url: extracted.url,
+      captured_at: new Date().toISOString()
     });
+    source = "supabase";
+  }
 
-    const pageText = results?.[0]?.result;
-    if (typeof pageText !== "string" || pageText.length === 0) return;
+  return { ok: true, length: extracted.text.length, roomId, source };
+}
 
-    const { relayUrl, relayRoomId } = await chrome.storage.local.get([
-      "relayUrl",
-      "relayRoomId"
-    ]);
+async function handlePullReply() {
+  const { localRelayUrl, roomId } = await getRelayConfig();
+  let replyText = "";
+  let source = "supabase";
 
+  if (localRelayUrl) {
+    try {
+      replyText = await pullReplyFromLocalRelay(localRelayUrl, roomId);
+      source = "local-wifi";
+    } catch (_) {
+      const row = await fetchRelaySession();
+      replyText = (row && row.reply_text) || "";
+      source = "supabase-fallback";
+    }
+  } else {
+    const row = await fetchRelaySession();
+    replyText = (row && row.reply_text) || "";
+    source = "supabase";
+  }
+
+  if (replyText) {
     await chrome.storage.local.set({
-      lastCapturedPageText: pageText,
-      lastCapturedPageUrl: tab.url,
-      lastCapturedAt: Date.now()
+      savedText: replyText,
+      typeIndex: 0,
+      isPaused: false,
+      isStopped: false
     });
-
-    if (relayUrl) {
-      await pushCapturedPageToRelay(relayUrl, relayRoomId, tab.url, pageText);
-    }
-  } catch (_) {
-    // Ignore restricted pages or injection errors cleanly
   }
+  return { ok: true, replyText, source };
 }
 
-async function runTyperOnActiveTab(startAtIndex = 0, forcePullRelay = false) {
-  try {
-    const {
-      savedText,
-      delaySec,
-      typoRate,
-      relayUrl,
-      relayRoomId,
-      syncFromCloud
-    } = await chrome.storage.local.get([
-      "savedText",
-      "delaySec",
-      "typoRate",
-      "relayUrl",
-      "relayRoomId",
-      "syncFromCloud"
-    ]);
+async function runCharacterTyping() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab || !tab.id) return;
 
-    let textToType = typeof savedText === "string" ? savedText : "";
+  let state = await chrome.storage.local.get({
+    savedText: "",
+    typeIndex: 0,
+    isPaused: false,
+    isStopped: false
+  });
 
-    if (forcePullRelay && syncFromCloud !== false && relayUrl) {
-      textToType = await pullTextFromRelay(relayUrl, relayRoomId, textToType);
-      if (textToType && textToType !== savedText) {
-        await chrome.storage.local.set({ savedText: textToType });
-      }
+  if (!state.savedText) {
+    const pulled = await handlePullReply();
+    if (pulled.replyText) {
+      state.savedText = pulled.replyText;
+      state.typeIndex = 0;
     }
+  }
 
-    if (typeof textToType !== "string" || textToType.length === 0) return;
+  const text = state.savedText || "";
+  if (!text) return;
 
-    const safeStart =
-      typeof startAtIndex === "number" && startAtIndex >= 0
-        ? Math.min(startAtIndex, textToType.length)
-        : 0;
-    if (safeStart >= textToType.length) {
-      await chrome.storage.local.set({ paused: false, nextIndex: 0 });
-      return;
-    }
+  await chrome.storage.local.set({ isPaused: false, isStopped: false });
 
-    const baseSec = typeof delaySec === "number" && delaySec >= 0 ? delaySec : 0.1;
-    const baseDelayMs = baseSec * 1000;
-    const ratePct = typeof typoRate === "number" && typoRate >= 0 ? Math.min(typoRate, 50) : 5;
+  await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: async (fullText, startIdx, neighborsMap) => {
+      const active = document.activeElement;
+      const isInput = active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA");
+      const isEditable = active && active.isContentEditable;
+      if (!isInput && !isEditable) return { typedTo: startIdx, stopped: false };
 
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    if (!tab?.id || typeof tab.url !== "string") return;
-    if (!tab.url.startsWith("http://") && !tab.url.startsWith("https://")) return;
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
-    const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    await chrome.storage.local.set({
-      paused: false,
-      stopTotalRequested: false,
-      continueRequested: false,
-      activeRunId: runId,
-      nextIndex: safeStart
-    });
-
-    await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: async (text, delayMs, typoPercent, currentRunId, initialIndex, neighborsMap) => {
-        const el = document.activeElement;
-        if (!el) return;
-
-        const isInput = el.tagName === "TEXTAREA" || el.tagName === "INPUT";
-        const isEditable = el.isContentEditable;
-        if (!isInput && !isEditable) return;
-
-        el.focus();
-
-        let exitMode = null;
-
-        const onStorageChange = (changes, areaName) => {
-          if (areaName !== "local") return;
-          if (changes.stopTotalRequested && changes.stopTotalRequested.newValue === true) {
-            exitMode = "stop_total";
-          } else if (changes.paused && changes.paused.newValue === true) {
-            exitMode = "pause";
-          } else if (changes.activeRunId && changes.activeRunId.newValue !== currentRunId) {
-            exitMode = "superseded";
-          }
-        };
-
-        chrome.storage.onChanged.addListener(onStorageChange);
-
-        const checkControlState = async () => {
-          if (exitMode) return exitMode;
-          const state = await chrome.storage.local.get([
-            "paused",
-            "stopTotalRequested",
-            "activeRunId"
-          ]);
-          if (state.stopTotalRequested === true) {
-            exitMode = "stop_total";
-            return exitMode;
-          }
-          if (state.paused === true) {
-            exitMode = "pause";
-            return exitMode;
-          }
-          if (state.activeRunId !== currentRunId) {
-            exitMode = "superseded";
-            return exitMode;
-          }
-          return null;
-        };
-
-        const setNativeValue = (element, newVal) => {
-          const proto =
-            element.tagName === "TEXTAREA"
-              ? window.HTMLTextAreaElement.prototype
-              : window.HTMLInputElement.prototype;
-          const desc = Object.getOwnPropertyDescriptor(proto, "value");
-          if (desc && desc.set) {
-            desc.set.call(element, newVal);
-          } else {
-            element.value = newVal;
-          }
-        };
-
-        const insertChar = (ch) => {
-          el.dispatchEvent(new KeyboardEvent("keydown", { key: ch, bubbles: true }));
-
-          if (isInput) {
-            const start = el.selectionStart ?? el.value.length;
-            const end = el.selectionEnd ?? el.value.length;
-            const updated = el.value.slice(0, start) + ch + el.value.slice(end);
-            setNativeValue(el, updated);
-            el.selectionStart = el.selectionEnd = start + ch.length;
-          } else if (isEditable) {
-            document.execCommand("insertText", false, ch);
-          }
-
-          el.dispatchEvent(
-            new InputEvent("input", { data: ch, inputType: "insertText", bubbles: true })
-          );
-          el.dispatchEvent(new KeyboardEvent("keyup", { key: ch, bubbles: true }));
-        };
-
-        const pressBackspace = () => {
-          el.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }));
-
-          if (isInput) {
-            const start = el.selectionStart ?? el.value.length;
-            const end = el.selectionEnd ?? el.value.length;
-            if (start !== end) {
-              const updated = el.value.slice(0, start) + el.value.slice(end);
-              setNativeValue(el, updated);
-              el.selectionStart = el.selectionEnd = start;
-            } else if (start > 0) {
-              const updated = el.value.slice(0, start - 1) + el.value.slice(start);
-              setNativeValue(el, updated);
-              el.selectionStart = el.selectionEnd = start - 1;
-            }
-          } else if (isEditable) {
-            document.execCommand("delete", false);
-          }
-
-          el.dispatchEvent(
-            new InputEvent("input", { data: null, inputType: "deleteContentBackward", bubbles: true })
-          );
-          el.dispatchEvent(new KeyboardEvent("keyup", { key: "Backspace", bubbles: true }));
-        };
-
-        const sleepJitter = async (ms) => {
-          if (ms <= 0) return;
-          const jitterFactor = 0.85 + Math.random() * 0.3;
-          const stepDelay = Math.max(0, Math.round(ms * jitterFactor));
-          await new Promise((r) => setTimeout(r, stepDelay));
-        };
-
-        const pickTypoChar = (ch) => {
-          const lower = ch.toLowerCase();
-          const neighbors = neighborsMap[lower];
-          if (!neighbors || neighbors.length === 0) return null;
-          const candidate = neighbors[Math.floor(Math.random() * neighbors.length)];
-          return ch !== lower ? candidate.toUpperCase() : candidate;
-        };
-
-        let i = initialIndex;
-        try {
-          for (; i < text.length; i++) {
-            const mode = await checkControlState();
-            if (mode) break;
-
-            const ch = text[i];
-            const shouldTypo =
-              typoPercent > 0 &&
-              ch !== "\n" &&
-              ch !== "\r" &&
-              !/\s/.test(ch) &&
-              Math.random() * 100 < typoPercent;
-
-            const wrongChar = shouldTypo ? pickTypoChar(ch) : null;
-
-            if (wrongChar) {
-              insertChar(wrongChar);
-              await sleepJitter(Math.max(delayMs * 1.4, 80));
-              if (await checkControlState()) break;
-              pressBackspace();
-              await sleepJitter(Math.max(delayMs * 0.8, 45));
-              if (await checkControlState()) break;
-            }
-
-            insertChar(ch);
-            await sleepJitter(delayMs);
-          }
-
-          el.dispatchEvent(new Event("change", { bubbles: true }));
-
-          const finalMode = await checkControlState();
-          if (finalMode === "stop_total") {
-            await chrome.storage.local.set({ paused: false, nextIndex: 0 });
-          } else if (finalMode === "pause") {
-            await chrome.storage.local.set({ paused: true, nextIndex: i });
-          } else if (finalMode !== "superseded") {
-            await chrome.storage.local.set({ paused: false, nextIndex: 0 });
-          }
-        } finally {
-          chrome.storage.onChanged.removeListener(onStorageChange);
+      function insertChar(ch) {
+        if (isInput) {
+          const s = active.selectionStart ?? active.value.length;
+          const e = active.selectionEnd ?? active.value.length;
+          active.value = active.value.slice(0, s) + ch + active.value.slice(e);
+          active.selectionStart = active.selectionEnd = s + ch.length;
+          active.dispatchEvent(new Event("input", { bubbles: true }));
+        } else if (isEditable) {
+          document.execCommand("insertText", false, ch);
         }
-      },
-      args: [textToType, baseDelayMs, ratePct, runId, safeStart, QWERTY_NEIGHBORS]
-    });
-  } catch (_) {
-    // Ignore restricted pages or injection errors cleanly
-  }
+      }
+
+      function deleteLastChar() {
+        if (isInput) {
+          const s = active.selectionStart ?? active.value.length;
+          if (s > 0) {
+            active.value = active.value.slice(0, s - 1) + active.value.slice(s);
+            active.selectionStart = active.selectionEnd = s - 1;
+            active.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        } else if (isEditable) {
+          document.execCommand("delete", false, null);
+        }
+      }
+
+      let idx = startIdx;
+      while (idx < fullText.length) {
+        const ctrl = await chrome.storage.local.get({ isPaused: false, isStopped: false });
+        if (ctrl.isStopped) {
+          return { typedTo: 0, stopped: true };
+        }
+        if (ctrl.isPaused) {
+          return { typedTo: idx, stopped: false };
+        }
+
+        const ch = fullText[idx];
+        const lower = ch.toLowerCase();
+        const pool = neighborsMap[lower];
+
+        if (pool && pool.length > 0 && Math.random() < 0.04) {
+          const typoRaw = pool[Math.floor(Math.random() * pool.length)];
+          const typoChar = ch === ch.toUpperCase() ? typoRaw.toUpperCase() : typoRaw;
+          insertChar(typoChar);
+          await wait(70 + Math.floor(Math.random() * 80));
+          deleteLastChar();
+          await wait(65 + Math.floor(Math.random() * 70));
+        }
+
+        insertChar(ch);
+        idx += 1;
+        await chrome.storage.local.set({ typeIndex: idx });
+        await wait(35 + Math.floor(Math.random() * 65));
+      }
+
+      return { typedTo: fullText.length, stopped: false };
+    },
+    args: [text, state.typeIndex || 0, QWERTY_NEIGHBORS]
+  }).then(async (results) => {
+    const res = results && results[0] && results[0].result;
+    if (res) {
+      if (res.stopped) {
+        await chrome.storage.local.set({ typeIndex: 0, isStopped: true, isPaused: false });
+      } else {
+        await chrome.storage.local.set({ typeIndex: res.typedTo });
+      }
+    }
+  }).catch(() => {});
 }
 
 chrome.commands.onCommand.addListener(async (command) => {
-  if (command === "capture-page-to-cloud") {
-    await capturePageTextStealthily();
-    return;
-  }
-
-  if (command === "type-saved-text") {
-    const state = await chrome.storage.local.get(["paused", "nextIndex"]);
-    if (state.paused === true && typeof state.nextIndex === "number" && state.nextIndex > 0) {
-      await runTyperOnActiveTab(state.nextIndex, false);
-    } else {
-      await runTyperOnActiveTab(0, true);
+  try {
+    if (command === "type-saved-text") {
+      await runCharacterTyping();
+    } else if (command === "stealth-capture-page") {
+      await handleStealthCapture();
     }
-  }
+  } catch (_) {}
 });
 
-chrome.storage.onChanged.addListener(async (changes, areaName) => {
-  if (areaName !== "local") return;
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (!message || !message.type) return;
 
-  if (changes.stopTotalRequested && changes.stopTotalRequested.newValue === true) {
-    await chrome.storage.local.set({ paused: false, nextIndex: 0 });
-    return;
+  if (message.type === "CAPTURE_AND_PUSH_SUPABASE") {
+    handleStealthCapture()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
   }
 
-  if (changes.continueRequested && changes.continueRequested.newValue === true) {
-    const state = await chrome.storage.local.get(["nextIndex"]);
-    const resumeAt = typeof state.nextIndex === "number" && state.nextIndex > 0 ? state.nextIndex : 0;
-    await runTyperOnActiveTab(resumeAt, false);
+  if (message.type === "PULL_SUPABASE_REPLY") {
+    handlePullReply()
+      .then((res) => sendResponse(res))
+      .catch((err) => sendResponse({ ok: false, error: err.message }));
+    return true;
   }
 });

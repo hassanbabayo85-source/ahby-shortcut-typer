@@ -1,145 +1,122 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <style>
-      body {
-        width: 390px;
-        font-family: system-ui, -apple-system, sans-serif;
-        padding: 12px;
-        margin: 0;
-      }
-      textarea {
-        width: 100%;
-        box-sizing: border-box;
-        margin-top: 6px;
-        padding: 8px;
-        font-size: 13px;
-      }
-      .row {
-        margin-top: 8px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      input[type="number"],
-      input[type="text"] {
-        padding: 4px 6px;
-        font-size: 12px;
-      }
-      input[type="number"] {
-        width: 90px;
-      }
-      input[type="text"] {
-        width: 215px;
-      }
-      .section-title {
-        margin-top: 12px;
-        padding-top: 8px;
-        border-top: 1px solid #e5e7eb;
-        font-size: 12px;
-        font-weight: 700;
-        color: #111827;
-      }
-      .checkbox-row {
-        margin-top: 8px;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        font-size: 12px;
-      }
-      .actions {
-        margin-top: 12px;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-      .btn-group {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-      }
-      button {
-        padding: 6px 10px;
-        cursor: pointer;
-      }
-      #pauseBtn {
-        background-color: #d97706;
-        color: #ffffff;
-        border: none;
-        border-radius: 4px;
-      }
-      #continueBtn {
-        background-color: #15803d;
-        color: #ffffff;
-        border: none;
-        border-radius: 4px;
-      }
-      #stopTotalBtn {
-        background-color: #dc2626;
-        color: #ffffff;
-        border: none;
-        border-radius: 4px;
-      }
-      #status {
-        font-size: 12px;
-        color: #15803d;
-        min-height: 16px;
-      }
-      .hint {
-        margin-top: 10px;
-        font-size: 11px;
-        color: #4b5563;
-        line-height: 1.4;
-      }
-    </style>
-  </head>
-  <body>
-    <label for="snippet"><strong>Text to type (fallback / local):</strong></label>
-    <textarea id="snippet" rows="4" placeholder="Paste or enter the text to type..."></textarea>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AHBY Shortcut Typer</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      width: 340px;
+      margin: 0;
+      padding: 12px;
+      background: #111827;
+      color: #f9fafb;
+      font-size: 13px;
+    }
+    h1 {
+      font-size: 15px;
+      margin: 0 0 10px 0;
+      color: #34d399;
+    }
+    label {
+      display: block;
+      margin-top: 8px;
+      margin-bottom: 4px;
+      color: #d1d5db;
+      font-size: 12px;
+    }
+    input, textarea {
+      width: 100%;
+      box-sizing: border-box;
+      border-radius: 6px;
+      border: 1px solid #374151;
+      background: #1f2937;
+      color: #f9fafb;
+      padding: 6px 8px;
+      font-size: 12px;
+    }
+    textarea {
+      min-height: 70px;
+      resize: vertical;
+    }
+    .row {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+    button {
+      flex: 1;
+      padding: 7px 9px;
+      border-radius: 6px;
+      border: none;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 12px;
+      background: #2563eb;
+      color: #ffffff;
+    }
+    button.secondary { background: #374151; }
+    button.warn { background: #d97706; }
+    button.danger { background: #dc2626; }
+    button.success { background: #059669; }
+    .status {
+      margin-top: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: #1f2937;
+      border: 1px solid #374151;
+      font-size: 11px;
+      color: #a7f3d0;
+      white-space: pre-wrap;
+      max-height: 110px;
+      overflow-y: auto;
+    }
+    .hint {
+      margin-top: 6px;
+      font-size: 11px;
+      color: #9ca3af;
+    }
+  </style>
+</head>
+<body>
+  <h1>AHBY Shortcut Typer</h1>
 
-    <div class="row">
-      <label for="delaySec"><strong>Delay per character (sec):</strong></label>
-      <input id="delaySec" type="number" step="0.01" min="0" max="10" value="0.1" />
-    </div>
+  <label for="textInput">Text to Type (Ctrl+Shift+Y)</label>
+  <textarea id="textInput" placeholder="Paste or type text here, or pull phone reply..."></textarea>
 
-    <div class="row">
-      <label for="typoRate"><strong>Typo &amp; self-correct (%):</strong></label>
-      <input id="typoRate" type="number" step="1" min="0" max="50" value="5" />
-    </div>
+  <div class="row">
+    <button id="saveTextBtn" class="success">Save Text</button>
+    <button id="pullReplyBtn" class="secondary">Pull Phone Reply</button>
+  </div>
 
-    <div class="section-title">Relay Sync (Optional)</div>
+  <div class="row">
+    <button id="pauseBtn" class="warn">Pause</button>
+    <button id="continueBtn" class="success">Continue</button>
+    <button id="stopBtn" class="danger">Stop Totally</button>
+  </div>
 
-    <div class="row">
-      <label for="relayUrl">Relay Endpoint URL:</label>
-      <input id="relayUrl" type="text" placeholder="https://example.com/relay" />
-    </div>
+  <label for="localRelayUrlInput">Local Wi-Fi Relay URL</label>
+  <input id="localRelayUrlInput" type="text" placeholder="http://192.168.0.5:8787" />
 
-    <div class="row">
-      <label for="relayRoomId">Room / Channel ID:</label>
-      <input id="relayRoomId" type="text" placeholder="ahby-room-01" />
-    </div>
+  <label for="supabaseUrlInput">Supabase Project URL (Fallback)</label>
+  <input id="supabaseUrlInput" type="text" placeholder="https://xxxx.supabase.co" />
 
-    <div class="checkbox-row">
-      <input id="syncFromCloud" type="checkbox" checked />
-      <label for="syncFromCloud">Pull latest text from Relay on <strong>Ctrl+Shift+Y</strong></label>
-    </div>
+  <label for="supabaseKeyInput">Supabase Publishable / Anon Key</label>
+  <input id="supabaseKeyInput" type="password" placeholder="sb_publishable_..." />
 
-    <div class="actions">
-      <div class="btn-group">
-        <button id="saveBtn" type="button">Save Settings</button>
-        <button id="pauseBtn" type="button">Stop (Pause)</button>
-        <button id="continueBtn" type="button">Continue</button>
-        <button id="stopTotalBtn" type="button">Stop Totally</button>
-      </div>
-      <span id="status"></span>
-    </div>
+  <label for="roomIdInput">Relay Room ID</label>
+  <input id="roomIdInput" type="text" placeholder="ahby-room-1" />
 
-    <p class="hint">
-      <strong>Alt+Shift+C</strong>: Stealth-copy full page text to Relay.<br />
-      <strong>Ctrl+Shift+Y</strong>: Fetch latest text (if enabled) &amp; type into focused field.
-    </p>
-    <script src="popup.js"></script>
-  </body>
+  <div class="row">
+    <button id="saveRelayBtn">Save Relay Config</button>
+    <button id="pushCaptureBtn" class="secondary">Push Page Capture</button>
+  </div>
+
+  <div id="statusBox" class="status">Ready.</div>
+  <div class="hint">Shortcuts: Ctrl+Shift+Y = Type | Alt+Shift+C = Stealth Capture</div>
+
+  <script src="popup.js"></script>
+</body>
 </html>
