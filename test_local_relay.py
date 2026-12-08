@@ -1,6 +1,7 @@
 import json
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 
@@ -26,6 +27,7 @@ class RelayTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
 
     def test_capture_then_state(self):
         s, _, d = call(self.base, "/capture", "POST",
@@ -50,7 +52,26 @@ class RelayTests(unittest.TestCase):
     def test_unknown_path_404(self):
         with self.assertRaises(urllib.error.HTTPError) as cm:
             call(self.base, "/nope")
+        cm.exception.close()
         self.assertEqual(cm.exception.code, 404)
+
+    def test_malformed_json_returns_400(self):
+        req = urllib.request.Request(self.base + "/capture", data=b"{not json",
+                                     method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req, timeout=5)
+        cm.exception.close()
+        self.assertEqual(cm.exception.code, 400)
+
+    def test_non_object_json_returns_400(self):
+        req = urllib.request.Request(self.base + "/reply", data=b"[1,2]",
+                                     method="POST",
+                                     headers={"Content-Type": "application/json"})
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req, timeout=5)
+        cm.exception.close()
+        self.assertEqual(cm.exception.code, 400)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,9 @@
 import json
+import threading
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
+STATE_LOCK = threading.Lock()
 STATE = {
     "room_id": "ahby-room-1",
     "captured_text": "",
@@ -107,7 +109,9 @@ class RelayHandler(BaseHTTPRequestHandler):
             return
         if parsed.path in ("/state", "/reply"):
             self._set_headers(200, "application/json")
-            self.wfile.write(json.dumps(STATE).encode("utf-8"))
+            with STATE_LOCK:
+                snapshot = dict(STATE)
+            self.wfile.write(json.dumps(snapshot).encode("utf-8"))
             return
         self._set_headers(404, "application/json")
         self.wfile.write(json.dumps({"error": "Not found"}).encode("utf-8"))
@@ -117,25 +121,31 @@ class RelayHandler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
             payload = json.loads(raw.decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("JSON body must be an object")
         except Exception:
-            payload = {}
+            self._set_headers(400, "application/json")
+            self.wfile.write(json.dumps({"error": "Invalid JSON body"}).encode("utf-8"))
+            return
 
         parsed = urlparse(self.path)
         if parsed.path == "/capture":
-            STATE["room_id"] = payload.get("room_id") or STATE["room_id"]
-            STATE["captured_text"] = payload.get("captured_text", "")
-            STATE["captured_url"] = payload.get("captured_url", "")
-            STATE["captured_at"] = payload.get("captured_at", "")
-            STATE["reply_text"] = ""
-            STATE["reply_at"] = ""
+            with STATE_LOCK:
+                STATE["room_id"] = payload.get("room_id") or STATE["room_id"]
+                STATE["captured_text"] = payload.get("captured_text", "")
+                STATE["captured_url"] = payload.get("captured_url", "")
+                STATE["captured_at"] = payload.get("captured_at", "")
+                STATE["reply_text"] = ""
+                STATE["reply_at"] = ""
             self._set_headers(200, "application/json")
             self.wfile.write(json.dumps({"ok": True, "chars": len(STATE["captured_text"])}).encode("utf-8"))
             return
 
         if parsed.path == "/reply":
-            STATE["room_id"] = payload.get("room_id") or STATE["room_id"]
-            STATE["reply_text"] = payload.get("reply_text", "")
-            STATE["reply_at"] = payload.get("reply_at", "")
+            with STATE_LOCK:
+                STATE["room_id"] = payload.get("room_id") or STATE["room_id"]
+                STATE["reply_text"] = payload.get("reply_text", "")
+                STATE["reply_at"] = payload.get("reply_at", "")
             self._set_headers(200, "application/json")
             self.wfile.write(json.dumps({"ok": True, "chars": len(STATE["reply_text"])}).encode("utf-8"))
             return
