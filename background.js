@@ -17,9 +17,12 @@ chrome.commands.onCommand.addListener(async (command) => {
     if (!tab?.id || typeof tab.url !== "string") return;
     if (!tab.url.startsWith("http://") && !tab.url.startsWith("https://")) return;
 
+    const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    await chrome.storage.local.set({ stopRequested: false, activeRunId: runId });
+
     await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: async (text, delayMs, typoPercent) => {
+      func: async (text, delayMs, typoPercent, currentRunId) => {
         const el = document.activeElement;
         if (!el) return;
 
@@ -28,6 +31,29 @@ chrome.commands.onCommand.addListener(async (command) => {
         if (!isInput && !isEditable) return;
 
         el.focus();
+
+        let shouldStop = false;
+        const onStorageChange = (changes, areaName) => {
+          if (areaName !== "local") return;
+          if (changes.stopRequested && changes.stopRequested.newValue === true) {
+            shouldStop = true;
+          }
+          if (changes.activeRunId && changes.activeRunId.newValue !== currentRunId) {
+            shouldStop = true;
+          }
+        };
+
+        chrome.storage.onChanged.addListener(onStorageChange);
+
+        const checkStopped = async () => {
+          if (shouldStop) return true;
+          const state = await chrome.storage.local.get(["stopRequested", "activeRunId"]);
+          if (state.stopRequested === true || state.activeRunId !== currentRunId) {
+            shouldStop = true;
+            return true;
+          }
+          return false;
+        };
 
         const qwertyNeighbors = {
           a: ["s", "q", "w", "z"],
@@ -130,30 +156,38 @@ chrome.commands.onCommand.addListener(async (command) => {
           return ch !== lower ? candidate.toUpperCase() : candidate;
         };
 
-        for (const ch of text) {
-          const shouldTypo =
-            typoPercent > 0 &&
-            ch !== "\n" &&
-            ch !== "\r" &&
-            !/\s/.test(ch) &&
-            Math.random() * 100 < typoPercent;
+        try {
+          for (const ch of text) {
+            if (await checkStopped()) break;
 
-          const wrongChar = shouldTypo ? pickTypoChar(ch) : null;
+            const shouldTypo =
+              typoPercent > 0 &&
+              ch !== "\n" &&
+              ch !== "\r" &&
+              !/\s/.test(ch) &&
+              Math.random() * 100 < typoPercent;
 
-          if (wrongChar) {
-            insertChar(wrongChar);
-            await sleepJitter(Math.max(delayMs * 1.4, 80));
-            pressBackspace();
-            await sleepJitter(Math.max(delayMs * 0.8, 45));
+            const wrongChar = shouldTypo ? pickTypoChar(ch) : null;
+
+            if (wrongChar) {
+              insertChar(wrongChar);
+              await sleepJitter(Math.max(delayMs * 1.4, 80));
+              if (await checkStopped()) break;
+              pressBackspace();
+              await sleepJitter(Math.max(delayMs * 0.8, 45));
+              if (await checkStopped()) break;
+            }
+
+            insertChar(ch);
+            await sleepJitter(delayMs);
           }
 
-          insertChar(ch);
-          await sleepJitter(delayMs);
+          el.dispatchEvent(new Event("change", { bubbles: true }));
+        } finally {
+          chrome.storage.onChanged.removeListener(onStorageChange);
         }
-
-        el.dispatchEvent(new Event("change", { bubbles: true }));
       },
-      args: [savedText, baseDelayMs, ratePct]
+      args: [savedText, baseDelayMs, ratePct, runId]
     });
   } catch (_) {
     // Ignore restricted pages or injection errors cleanly

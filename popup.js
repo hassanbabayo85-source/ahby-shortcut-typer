@@ -2,6 +2,7 @@ const snippetEl = document.getElementById("snippet");
 const delayEl = document.getElementById("delaySec");
 const typoEl = document.getElementById("typoRate");
 const saveBtn = document.getElementById("saveBtn");
+const stopBtn = document.getElementById("stopBtn");
 const statusEl = document.getElementById("status");
 
 chrome.storage.local.get(["savedText", "delaySec", "typoRate"], (res) => {
@@ -30,13 +31,25 @@ saveBtn.addEventListener("click", () => {
     {
       savedText: snippetEl.value,
       delaySec: delay,
-      typoRate: typo
+      typoRate: typo,
+      stopRequested: false
     },
     () => {
+      statusEl.style.color = "#15803d";
       statusEl.textContent = `Saved (${delay}s, ${typo}% typo)`;
       setTimeout(() => {
         statusEl.textContent = "";
       }, 1500);
     }
   );
+});
+
+stopBtn.addEventListener("click", () => {
+  chrome.storage.local.set({ stopRequested: true }, () => {
+    statusEl.style.color = "#dc2626";
+    statusEl.textContent = "Stopping...";
+    setTimeout(() => {
+      statusEl.textContent = "";
+    }, 1500);
+  });
 });
