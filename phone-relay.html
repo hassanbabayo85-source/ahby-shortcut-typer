@@ -1,243 +1,278 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AHBY Relay — Phone Companion</title>
-    <style>
-      body {
-        font-family: system-ui, -apple-system, sans-serif;
-        max-width: 640px;
-        margin: 0 auto;
-        padding: 16px;
-        background-color: #f9fafb;
-        color: #111827;
-      }
-      .card {
-        background: #ffffff;
-        border: 1px solid #e5e7eb;
-        border-radius: 8px;
-        padding: 14px;
-        margin-bottom: 14px;
-      }
-      h2 {
-        margin: 0 0 10px 0;
-        font-size: 18px;
-      }
-      h3 {
-        margin: 0 0 8px 0;
-        font-size: 14px;
-      }
-      .row {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        margin-bottom: 10px;
-      }
-      label {
-        font-size: 12px;
-        font-weight: 600;
-        color: #374151;
-      }
-      input[type="text"],
-      textarea {
-        width: 100%;
-        box-sizing: border-box;
-        padding: 8px 10px;
-        border: 1px solid #d1d5db;
-        border-radius: 6px;
-        font-size: 13px;
-        font-family: inherit;
-      }
-      textarea {
-        min-height: 130px;
-        resize: vertical;
-      }
-      .btn-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-      }
-      button {
-        padding: 8px 12px;
-        border: none;
-        border-radius: 6px;
-        font-size: 13px;
-        cursor: pointer;
-        font-weight: 600;
-      }
-      .btn-primary {
-        background-color: #2563eb;
-        color: #ffffff;
-      }
-      .btn-success {
-        background-color: #15803d;
-        color: #ffffff;
-      }
-      .btn-secondary {
-        background-color: #4b5563;
-        color: #ffffff;
-      }
-      #status {
-        font-size: 12px;
-        font-weight: 600;
-        min-height: 18px;
-        margin-top: 6px;
-        color: #15803d;
-      }
-      .meta {
-        font-size: 11px;
-        color: #6b7280;
-        margin-bottom: 8px;
-        word-break: break-all;
-      }
-    </style>
-  </head>
-  <body>
-    <div class="card">
-      <h2>AHBY Relay (Phone Companion)</h2>
-      <div class="row">
-        <label for="relayUrl">Relay Endpoint URL</label>
-        <input id="relayUrl" type="text" placeholder="https://example.com/relay" />
-      </div>
-      <div class="row">
-        <label for="roomId">Room / Channel ID</label>
-        <input id="roomId" type="text" placeholder="ahby-room-01" />
-      </div>
-      <div class="btn-row">
-        <button id="saveCfgBtn" class="btn-secondary" type="button">Save Connection</button>
-        <button id="pullBtn" class="btn-primary" type="button">Pull Captured Page</button>
-        <button id="copyCapturedBtn" class="btn-secondary" type="button">Copy Captured Text</button>
-      </div>
-      <div id="status"></div>
-    </div>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AHBY Phone Relay</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 16px;
+      background: #0f172a;
+      color: #f8fafc;
+    }
+    h1 {
+      font-size: 18px;
+      margin-top: 0;
+      color: #34d399;
+    }
+    label {
+      display: block;
+      margin-top: 12px;
+      margin-bottom: 4px;
+      font-size: 13px;
+      color: #cbd5e1;
+    }
+    input, textarea {
+      width: 100%;
+      box-sizing: border-box;
+      border-radius: 8px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #f8fafc;
+      padding: 10px;
+      font-size: 14px;
+    }
+    textarea {
+      min-height: 120px;
+      resize: vertical;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+    button {
+      flex: 1;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: none;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      background: #2563eb;
+      color: #ffffff;
+    }
+    button.success { background: #059669; }
+    button.secondary { background: #475569; }
+    .status {
+      margin-top: 12px;
+      padding: 10px;
+      border-radius: 8px;
+      background: #1e293b;
+      border: 1px solid #334155;
+      font-size: 12px;
+      color: #a7f3d0;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <h1>AHBY Phone Relay (Supabase)</h1>
 
-    <div class="card">
-      <h3>Captured Page Text (From PC)</h3>
-      <div id="capturedMeta" class="meta">No page captured yet.</div>
-      <textarea id="capturedBox" readonly placeholder="Captured page text will appear here..."></textarea>
-    </div>
+  <label for="supabaseUrl">Supabase Project URL</label>
+  <input id="supabaseUrl" type="text" value="" />
 
-    <div class="card">
-      <h3>Your Answer / Reply (Type Here &amp; Send to PC)</h3>
-      <textarea id="replyBox" placeholder="Write your answer here calmly, then send to Relay..."></textarea>
-      <div class="btn-row" style="margin-top: 10px;">
-        <button id="sendReplyBtn" class="btn-success" type="button">Send Reply to Relay</button>
-      </div>
-    </div>
+  <label for="supabaseKey">Supabase Publishable Key</label>
+  <input id="supabaseKey" type="text" value="" />
 
-    <script>
-      const relayUrlEl = document.getElementById("relayUrl");
-      const roomIdEl = document.getElementById("roomId");
-      const saveCfgBtn = document.getElementById("saveCfgBtn");
-      const pullBtn = document.getElementById("pullBtn");
-      const copyCapturedBtn = document.getElementById("copyCapturedBtn");
-      const sendReplyBtn = document.getElementById("sendReplyBtn");
-      const capturedBox = document.getElementById("capturedBox");
-      const capturedMeta = document.getElementById("capturedMeta");
-      const replyBox = document.getElementById("replyBox");
-      const statusEl = document.getElementById("status");
+  <label for="roomId">Room ID</label>
+  <input id="roomId" type="text" value="ahby-room-1" />
 
-      function showStatus(msg, isError = false) {
-        statusEl.style.color = isError ? "#dc2626" : "#15803d";
-        statusEl.textContent = msg;
+  <div class="row">
+    <button id="saveConnBtn" class="secondary">Save Connection</button>
+    <button id="refreshBtn">Refresh Captured Text</button>
+  </div>
+
+  <div class="row" style="align-items: center; justify-content: space-between; margin-top: 12px;">
+    <label for="capturedBox" style="margin: 0;">Captured Page Text (From PC)</label>
+    <button id="copyCapturedBtn" type="button" class="secondary" style="flex: 0 0 auto; padding: 6px 10px; font-size: 12px;">Copy Captured</button>
+  </div>
+  <textarea id="capturedBox" readonly placeholder="Captured page text will appear here..."></textarea>
+
+  <div class="row" style="align-items: center; justify-content: space-between; margin-top: 12px;">
+    <label for="replyBox" style="margin: 0;">Your Answer / Reply (To PC)</label>
+    <button id="copyReplyBtn" type="button" class="secondary" style="flex: 0 0 auto; padding: 6px 10px; font-size: 12px;">Copy Reply</button>
+  </div>
+  <textarea id="replyBox" placeholder="Write your calm answer here and push to PC..."></textarea>
+
+  <div class="row">
+    <button id="pushReplyBtn" type="button" class="success">Push Reply to PC</button>
+    <button id="pushAndStartBtn" type="button">Push Reply &amp; Start Writing</button>
+  </div>
+
+  <div id="statusBox" class="status">Ready.</div>
+
+  <script>
+    const supabaseUrlEl = document.getElementById("supabaseUrl");
+    const supabaseKeyEl = document.getElementById("supabaseKey");
+    const roomIdEl = document.getElementById("roomId");
+    const capturedBoxEl = document.getElementById("capturedBox");
+    const replyBoxEl = document.getElementById("replyBox");
+    const statusBoxEl = document.getElementById("statusBox");
+
+    function logStatus(msg) {
+      statusBoxEl.textContent = msg;
+    }
+
+    function loadSavedConfig() {
+      const saved = JSON.parse(localStorage.getItem("ahby_phone_relay_cfg") || "{}");
+      if (saved.supabaseUrl) supabaseUrlEl.value = saved.supabaseUrl;
+      if (saved.supabaseKey) supabaseKeyEl.value = saved.supabaseKey;
+      if (saved.roomId) roomIdEl.value = saved.roomId;
+    }
+
+    function getCfg() {
+      return {
+        url: (supabaseUrlEl.value || "").trim().replace(/\/+$/, ""),
+        key: (supabaseKeyEl.value || "").trim(),
+        roomId: (roomIdEl.value || "ahby-room-1").trim() || "ahby-room-1"
+      };
+    }
+
+    document.getElementById("saveConnBtn").addEventListener("click", () => {
+      const cfg = getCfg();
+      localStorage.setItem("ahby_phone_relay_cfg", JSON.stringify({
+        supabaseUrl: cfg.url,
+        supabaseKey: cfg.key,
+        roomId: cfg.roomId
+      }));
+      logStatus(`Saved connection for room "${cfg.roomId}".`);
+    });
+
+    async function refreshCaptured() {
+      const cfg = getCfg();
+      if (!cfg.url || !cfg.key) {
+        logStatus("Please provide Supabase URL and Publishable Key.");
+        return;
       }
-
-      function getCleanConfig() {
-        const url = relayUrlEl.value.trim().replace(/\/+$/, "");
-        const room = (roomIdEl.value.trim() || "default");
-        return { url, room };
-      }
-
-      function saveConfig() {
-        const { url, room } = getCleanConfig();
-        localStorage.setItem("ahby_relay_url", url);
-        localStorage.setItem("ahby_relay_room", room);
-        showStatus("Connection saved on phone.");
-      }
-
-      function buildEndpoint(baseUrl, room, action) {
-        const sep = baseUrl.includes("?") ? "&" : "?";
-        return `${baseUrl}${sep}room=${encodeURIComponent(room)}&action=${encodeURIComponent(action)}`;
-      }
-
-      async function pullCaptured() {
-        const { url, room } = getCleanConfig();
-        if (!url) {
-          showStatus("Enter Relay Endpoint URL first.", true);
-          return;
-        }
-        try {
-          const res = await fetch(buildEndpoint(url, room, "get_capture"), { method: "GET" });
-          if (!res.ok) {
-            showStatus(`Pull failed (${res.status})`, true);
-            return;
+      logStatus("Fetching captured text from Supabase...");
+      try {
+        const endpoint = `${cfg.url}/rest/v1/relay_sessions?room_id=eq.${encodeURIComponent(cfg.roomId)}&select=*`;
+        const res = await fetch(endpoint, {
+          headers: {
+            apikey: cfg.key,
+            Authorization: `Bearer ${cfg.key}`,
+            Accept: "application/json"
           }
-          const data = await res.json();
-          const text = typeof data?.pageText === "string" ? data.pageText : "";
-          capturedBox.value = text;
-          const infoParts = [];
-          if (data?.pageUrl) infoParts.push(`URL: ${data.pageUrl}`);
-          if (data?.capturedAt) infoParts.push(`At: ${data.capturedAt}`);
-          capturedMeta.textContent = infoParts.length > 0 ? infoParts.join(" | ") : "Fetched from relay.";
-          showStatus(`Pulled ${text.length} chars.`);
-        } catch (err) {
-          showStatus("Network error while pulling.", true);
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}: ${await res.text()}`);
         }
-      }
-
-      async function sendReply() {
-        const { url, room } = getCleanConfig();
-        if (!url) {
-          showStatus("Enter Relay Endpoint URL first.", true);
+        const rows = await res.json();
+        const row = rows[0];
+        if (!row) {
+          capturedBoxEl.value = "";
+          logStatus(`No session row found yet for room "${cfg.roomId}".`);
           return;
         }
-        const replyText = replyBox.value;
-        try {
-          const res = await fetch(buildEndpoint(url, room, "push_reply"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              roomId: room,
-              replyText,
-              updatedAt: new Date().toISOString()
-            })
-          });
-          if (!res.ok) {
-            showStatus(`Send failed (${res.status})`, true);
-            return;
-          }
-          showStatus("Reply sent! Press Ctrl+Shift+Y on PC.");
-        } catch (err) {
-          showStatus("Network error while sending reply.", true);
+        capturedBoxEl.value = row.captured_page_text || "";
+        if (row.reply_text && !replyBoxEl.value) {
+          replyBoxEl.value = row.reply_text;
         }
+        logStatus(`Synced room "${cfg.roomId}" | Captured chars: ${(row.captured_page_text || "").length}`);
+      } catch (err) {
+        logStatus(`Fetch error: ${err.message}`);
       }
+    }
 
-      async function copyCaptured() {
-        const txt = capturedBox.value || "";
-        if (!txt) {
-          showStatus("Nothing to copy yet.", true);
-          return;
-        }
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(txt);
+    document.getElementById("refreshBtn").addEventListener("click", refreshCaptured);
+
+    async function pushReplyPayload(autoStartTyping) {
+      const cfg = getCfg();
+      if (!cfg.url || !cfg.key) {
+        logStatus("Please provide Supabase URL and Publishable Key.");
+        return;
+      }
+      const replyText = replyBoxEl.value;
+      logStatus(autoStartTyping ? "Pushing reply & starting typing..." : "Pushing reply to Supabase...");
+      try {
+        const endpoint = `${cfg.url}/rest/v1/relay_sessions?on_conflict=room_id`;
+        const headers = {
+          apikey: cfg.key,
+          Authorization: `Bearer ${cfg.key}`,
+          "Content-Type": "application/json",
+          Prefer: "resolution=merge-duplicates,return=representation"
+        };
+        const baseBody = {
+          room_id: cfg.roomId,
+          reply_text: replyText,
+          reply_updated_at: new Date().toISOString()
+        };
+        let res = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(autoStartTyping ? { ...baseBody, auto_start_typing: true } : baseBody)
+        });
+        if (!res.ok && autoStartTyping) {
+          const errText = await res.text();
+          if (/auto_start_typing/i.test(errText)) {
+            res = await fetch(endpoint, {
+              method: "POST",
+              headers,
+              body: JSON.stringify(baseBody)
+            });
           } else {
-            capturedBox.select();
-            document.execCommand("copy");
+            throw new Error(`HTTP ${res.status}: ${errText}`);
           }
-          showStatus("Copied captured text to phone clipboard.");
-        } catch (_) {
-          showStatus("Could not copy automatically; select text manually.", true);
         }
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+        }
+        logStatus(
+          autoStartTyping
+            ? `Reply pushed (${replyText.length} chars) + auto-start requested for "${cfg.roomId}".`
+            : `Reply pushed (${replyText.length} chars) to room "${cfg.roomId}".`
+        );
+      } catch (err) {
+        logStatus(`Push error: ${err.message}`);
       }
+    }
 
-      relayUrlEl.value = localStorage.getItem("ahby_relay_url") || "";
-      roomIdEl.value = localStorage.getItem("ahby_relay_room") || "";
-      saveCfgBtn.addEventListener("click", saveConfig);
-      pullBtn.addEventListener("click", pullCaptured);
-      copyCapturedBtn.addEventListener("click", copyCaptured);
-      sendReplyBtn.addEventListener("click", sendReply);
-    </script>
-  </body>
+    document.getElementById("pushReplyBtn").addEventListener("click", () => pushReplyPayload(false));
+    document.getElementById("pushAndStartBtn").addEventListener("click", () => pushReplyPayload(true));
+
+        async function copyTextareaValue(textareaEl, label) {
+      const val = textareaEl.value || "";
+      if (!val) {
+        logStatus(`Nothing to copy in ${label}.`);
+        return;
+      }
+      try {
+        if (navigator.clipboard && window.isSecureContext && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(val);
+          logStatus(`Copied ${label} (${val.length} chars) to clipboard.`);
+          return;
+        }
+      } catch (_) {}
+      try {
+        textareaEl.focus();
+        textareaEl.select();
+        textareaEl.setSelectionRange(0, val.length);
+        const ok = document.execCommand("copy");
+        if (ok) {
+          logStatus(`Copied ${label} (${val.length} chars) to clipboard.`);
+        } else {
+          logStatus(`Could not auto-copy ${label}; text is selected for manual copy.`);
+        }
+      } catch (_) {
+        logStatus(`Could not auto-copy ${label}; text is selected for manual copy.`);
+      }
+    }
+
+    document.getElementById("copyCapturedBtn").addEventListener("click", () => {
+      copyTextareaValue(capturedBoxEl, "Captured Text");
+    });
+
+    document.getElementById("copyReplyBtn").addEventListener("click", () => {
+      copyTextareaValue(replyBoxEl, "Reply Text");
+    });
+
+    loadSavedConfig();
+    refreshCaptured();
+  </script>
+</body>
 </html>
