@@ -771,15 +771,20 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
         applyOffsets(from, to, ins, expected, line) {
           const top = el.scrollTop;
           el.focus({ preventScroll: true });
-          el.setSelectionRange(from, to);
+          const raw = el.value;
+          const normRaw = NL(raw);
+          const safeFrom = Math.max(0, Math.min(from, normRaw.length));
+          const safeTo = Math.max(safeFrom, Math.min(to, normRaw.length));
+          const updated = expected ?? (normRaw.slice(0, safeFrom) + ins + normRaw.slice(safeTo));
+          el.setSelectionRange(safeFrom, safeTo);
           let ok = false;
           try { ok = ins === '' ? document.execCommand('delete') : document.execCommand('insertText', false, ins); } catch (e) {}
-          if (!ok || NL(el.value) !== expected) {
-            setNative(el, expected, ins);
-            el.setSelectionRange(from + ins.length, from + ins.length);
+          if (!ok || NL(el.value) !== updated) {
+            setNative(el, updated, ins);
+            const caret = Math.min(updated.length, safeFrom + ins.length);
+            el.setSelectionRange(caret, caret);
           }
-          const lh = parseFloat(getComputedStyle(el).lineHeight) || 16;
-          el.scrollTop = el.tagName === 'TEXTAREA' ? Math.max(0, line * lh - el.clientHeight / 2) : top;
+          el.scrollTop = top;
         } });
     } else adapters.push(makeCE(el));
   });
@@ -952,7 +957,7 @@ async function repairEdit(tabId, oldText, newText, { dryRun = false, charDelayMs
 
   const [res] = await chrome.scripting.executeScript({
     target: { tabId, frameIds: [located[0].frameId] }, world: 'MAIN', func: pageRepairEdit,
-    args: [{ mode: 'apply', oldText, newText, pickIdx: located[0].idx, charDelayMs }]
+    args: [{ mode: 'apply', oldText, newText, pickIdx: located[0].idx, charDelayMs: effectiveDelayMs }]
   });
   console.log('[repair] apply', res.result);
   return { ...res.result, picked: located[0] };
