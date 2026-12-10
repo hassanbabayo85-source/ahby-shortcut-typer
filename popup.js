@@ -1,14 +1,25 @@
 const DEFAULT_LOCAL_RELAY_URL = "http://192.168.0.5:8787";
-const DEFAULT_SUPABASE_URL = "https://nfbeanlpcuvlqxvtkpcy.supabase.co";
-const DEFAULT_SUPABASE_KEY = "sb_publishable_d6O6EsNwjkbULUjFXUROsQ_pp8sXBsM";
 const DEFAULT_ROOM_ID = "ahby-room-1";
 
 const textInput = document.getElementById("textInput");
 const localRelayUrlInput = document.getElementById("localRelayUrlInput");
-const supabaseUrlInput = document.getElementById("supabaseUrlInput");
-const supabaseKeyInput = document.getElementById("supabaseKeyInput");
 const roomIdInput = document.getElementById("roomIdInput");
+const typoEnabledInput = document.getElementById("typoEnabledInput");
+const typoPercentInput = document.getElementById("typoPercentInput");
+const speedMsInput = document.getElementById("speedMsInput");
 const statusBox = document.getElementById("statusBox");
+
+function clampTypoPercent(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 4;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+function clampSpeedMs(val) {
+  const num = Number(val);
+  if (!Number.isFinite(num)) return 60;
+  return Math.max(5, Math.min(1000, Math.round(num)));
+}
 
 function setStatus(msg) {
   statusBox.textContent = msg;
@@ -20,18 +31,20 @@ async function loadState() {
     typeIndex: 0,
     isPaused: false,
     isStopped: false,
+    typoEnabled: true,
+    typoPercent: 4,
+    speedMs: 60,
     localRelayUrl: DEFAULT_LOCAL_RELAY_URL,
-    supabaseUrl: DEFAULT_SUPABASE_URL,
-    supabaseKey: DEFAULT_SUPABASE_KEY,
     roomId: DEFAULT_ROOM_ID
   });
 
   textInput.value = data.savedText || "";
   localRelayUrlInput.value =
     data.localRelayUrl !== undefined ? data.localRelayUrl : DEFAULT_LOCAL_RELAY_URL;
-  supabaseUrlInput.value = data.supabaseUrl || DEFAULT_SUPABASE_URL;
-  supabaseKeyInput.value = data.supabaseKey || DEFAULT_SUPABASE_KEY;
   roomIdInput.value = data.roomId || DEFAULT_ROOM_ID;
+  typoEnabledInput.checked = data.typoEnabled !== false;
+  typoPercentInput.value = String(clampTypoPercent(data.typoPercent));
+  speedMsInput.value = String(clampSpeedMs(data.speedMs));
 
   setStatus(
     `Index: ${data.typeIndex}/${(data.savedText || "").length} | ` +
@@ -66,14 +79,47 @@ document.getElementById("stopBtn").addEventListener("click", async () => {
   setStatus("Typing STOPPED TOTALLY and index reset to 0.");
 });
 
+async function persistTypingAndTypoSettings() {
+  const typoEnabled = Boolean(typoEnabledInput.checked);
+  const typoPercent = clampTypoPercent(typoPercentInput.value);
+  const speedMs = clampSpeedMs(speedMsInput.value);
+
+  typoPercentInput.value = String(typoPercent);
+  speedMsInput.value = String(speedMs);
+
+  await chrome.storage.local.set({
+    typoEnabled,
+    typoPercent,
+    speedMs
+  });
+  return { typoEnabled, typoPercent, speedMs };
+}
+
+typoEnabledInput.addEventListener("change", async () => {
+  const t = await persistTypingAndTypoSettings();
+  setStatus(`Typo error ${t.typoEnabled ? "ENABLED" : "DISABLED"} (${t.typoPercent}%).`);
+});
+
+typoPercentInput.addEventListener("change", async () => {
+  const t = await persistTypingAndTypoSettings();
+  setStatus(`Typo error set to ${t.typoPercent}% (${t.typoEnabled ? "enabled" : "disabled"}).`);
+});
+
+speedMsInput.addEventListener("change", async () => {
+  const t = await persistTypingAndTypoSettings();
+  setStatus(`Typing speed set to ${t.speedMs}ms.`);
+});
+
 document.getElementById("saveRelayBtn").addEventListener("click", async () => {
   const localRelayUrl = (localRelayUrlInput.value || "").trim().replace(/\/+$/, "");
-  const supabaseUrl = (supabaseUrlInput.value || DEFAULT_SUPABASE_URL).trim().replace(/\/+$/, "");
-  const supabaseKey = (supabaseKeyInput.value || DEFAULT_SUPABASE_KEY).trim();
   const roomId = (roomIdInput.value || DEFAULT_ROOM_ID).trim() || DEFAULT_ROOM_ID;
+  const t = await persistTypingAndTypoSettings();
 
-  await chrome.storage.local.set({ localRelayUrl, supabaseUrl, supabaseKey, roomId });
-  setStatus(`Relay config saved for room "${roomId}".`);
+  await chrome.storage.local.set({ localRelayUrl, roomId });
+  setStatus(
+    `Config saved for room "${roomId}" | Speed: ${t.speedMs}ms | ` +
+    `Typo: ${t.typoEnabled ? t.typoPercent + "%" : "off"}.`
+  );
 });
 
 document.getElementById("pullReplyBtn").addEventListener("click", async () => {
@@ -88,7 +134,10 @@ document.getElementById("pullReplyBtn").addEventListener("click", async () => {
 });
 
 document.getElementById("pushCaptureBtn").addEventListener("click", async () => {
-  setStatus("Capturing active tab & pushing...");
+  const localRelayUrl = (localRelayUrlInput.value || "").trim().replace(/\/+$/, "");
+  const roomId = (roomIdInput.value || DEFAULT_ROOM_ID).trim() || DEFAULT_ROOM_ID;
+  await chrome.storage.local.set({ localRelayUrl, roomId });
+  setStatus(`Capturing active tab & pushing to "${roomId}"...`);
   const res = await chrome.runtime.sendMessage({ type: "CAPTURE_AND_PUSH_SUPABASE" });
   if (res && res.ok) {
     setStatus(`Captured & pushed ${res.length} chars via ${res.source || "relay"} to room "${res.roomId}".`);
@@ -97,4 +146,21 @@ document.getElementById("pushCaptureBtn").addEventListener("click", async () => 
   }
 });
 
-loadState();
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local") return;
+  if (changes.savedText) {
+    textInput.value = changes.savedText.newValue || "";
+    setStatus(`Auto-synced reply (${textInput.value.length} chars). Ready to type.`);
+  }
+});
+
+(async () => {
+  await loadState();
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "PULL_SUPABASE_REPLY" });
+    if (res && res.ok && res.replyText) {
+      textInput.value = res.replyText;
+      setStatus(`Synced reply via ${res.source || "relay"} (${res.replyText.length} chars). Ready to type.`);
+    }
+  } catch (_) {}
+})();

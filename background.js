@@ -136,11 +136,31 @@ async function extractPageTextInTab(tabId) {
   const [{ result }] = await chrome.scripting.executeScript({
     target: { tabId },
     func: () => {
+      const active = document.activeElement;
+      let focusedText = "";
+      if (active) {
+        const tag = (active.tagName || "").toUpperCase();
+        if (tag === "TEXTAREA" || (tag === "INPUT" && !/password|hidden|checkbox|radio|button|submit/i.test(active.type || ""))) {
+          focusedText = String(active.value || "").trim();
+        } else if (active.isContentEditable) {
+          focusedText = String(active.innerText || active.textContent || "").trim();
+        }
+      }
       const clone = document.body ? document.body.cloneNode(true) : null;
-      if (!clone) return { text: "", url: location.href };
-      clone.querySelectorAll("script, style, noscript, iframe").forEach((el) => el.remove());
-      const raw = (clone.innerText || clone.textContent || "").replace(/\s+/g, " ").trim();
-      return { text: raw.slice(0, 12000), url: location.href };
+      if (!clone && !focusedText) return { text: "", url: location.href };
+      let bodyText = "";
+      if (clone) {
+        clone.querySelectorAll("script, style, noscript, iframe").forEach((el) => el.remove());
+        bodyText = String(clone.innerText || clone.textContent || "")
+          .replace(/\r\n/g, "\n")
+          .replace(/[ \t]+/g, " ")
+          .replace(/\n{3,}/g, "\n\n")
+          .trim();
+      }
+      const combined = focusedText && !bodyText.includes(focusedText)
+        ? `${focusedText}\n\n${bodyText}`.trim()
+        : (bodyText || focusedText);
+      return { text: combined.slice(0, 12000), url: location.href };
     }
   });
   return result || { text: "", url: "" };
@@ -183,8 +203,8 @@ async function handleStealthCapture() {
     try {
       await pushCaptureToLocalRelay(localRelayUrl, roomId, extracted);
       source = "local-wifi";
-    } catch (_) {
-      const cfg = await getRelayConfig();
+    } catch (relayErr) {
+      throw new Error(`Relay push failed (${localRelayUrl}): ${relayErr.message || relayErr}`);
     }
   }
 
