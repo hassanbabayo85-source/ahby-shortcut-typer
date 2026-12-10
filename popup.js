@@ -7,6 +7,7 @@ const roomIdInput = document.getElementById("roomIdInput");
 const typoEnabledInput = document.getElementById("typoEnabledInput");
 const typoPercentInput = document.getElementById("typoPercentInput");
 const speedMsInput = document.getElementById("speedMsInput");
+const capturedPreviewInput = document.getElementById("capturedPreviewInput");
 const statusBox = document.getElementById("statusBox");
 
 function clampTypoPercent(val) {
@@ -35,10 +36,14 @@ async function loadState() {
     typoPercent: 4,
     speedMs: 60,
     localRelayUrl: DEFAULT_LOCAL_RELAY_URL,
-    roomId: DEFAULT_ROOM_ID
+    roomId: DEFAULT_ROOM_ID,
+    lastCapturedText: ""
   });
 
   textInput.value = data.savedText || "";
+  if (capturedPreviewInput) {
+    capturedPreviewInput.value = data.lastCapturedText || "";
+  }
   localRelayUrlInput.value =
     data.localRelayUrl !== undefined ? data.localRelayUrl : DEFAULT_LOCAL_RELAY_URL;
   roomIdInput.value = data.roomId || DEFAULT_ROOM_ID;
@@ -140,10 +145,26 @@ document.getElementById("pushCaptureBtn").addEventListener("click", async () => 
   setStatus(`Capturing active tab & pushing to "${roomId}"...`);
   const res = await chrome.runtime.sendMessage({ type: "CAPTURE_AND_PUSH_SUPABASE" });
   if (res && res.ok) {
+    const latest = await chrome.storage.local.get({ lastCapturedText: "" });
+    if (capturedPreviewInput && typeof latest.lastCapturedText === "string") {
+      capturedPreviewInput.value = latest.lastCapturedText;
+    }
     setStatus(`Captured & pushed ${res.length} chars via ${res.source || "relay"} to room "${res.roomId}".`);
   } else {
     setStatus(`Capture/push failed: ${(res && res.error) || "Unknown error"}`);
   }
+});
+
+document.getElementById("loadCapturedToTypeBtn").addEventListener("click", async () => {
+  const val = (capturedPreviewInput && capturedPreviewInput.value) || "";
+  textInput.value = val;
+  await chrome.storage.local.set({
+    savedText: val,
+    typeIndex: 0,
+    isPaused: false,
+    isStopped: false
+  });
+  setStatus(`Loaded ${val.length} captured chars into Text to Type (index reset to 0).`);
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -151,6 +172,9 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (changes.savedText) {
     textInput.value = changes.savedText.newValue || "";
     setStatus(`Auto-synced reply (${textInput.value.length} chars). Ready to type.`);
+  }
+  if (changes.lastCapturedText && capturedPreviewInput) {
+    capturedPreviewInput.value = changes.lastCapturedText.newValue || "";
   }
 });
 
