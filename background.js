@@ -537,11 +537,12 @@ async function handlePasteStopContinueShortcut() {
   runCharacterTyping();
 }
 
-async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 35 }) {
+async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 60 }) {
   const NL = s => String(s ?? '').replace(/\r\n?/g, '\n');
   const norm = s => s.replace(/\u00a0/g, ' ').replace(/[ \t]+$/, '');
   const same = (a, b) => norm(a) === norm(b);
   const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const delayMs = Number.isFinite(Number(charDelayMs)) && Number(charDelayMs) >= 0 ? Number(charDelayMs) : 60;
   const oldL = NL(oldText).split('\n');
   const newL = NL(newText).split('\n');
 
@@ -558,6 +559,7 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
   const ctxBefore = oldL.slice(Math.max(0, i - 2), i);
   const ctxAfter = oldL.slice(oldL.length - j, oldL.length - j + 2);
 
+  // Returns the line index in L where the changed region starts, or null. Never guesses "the bottom".
   const locate = L => {
     const ok = p =>
       p - ctxBefore.length >= 0 &&
@@ -567,59 +569,47 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
     if (ok(i)) return i;
     const hits = [];
     for (let p = 0; p <= L.length; p++) if (ok(p)) hits.push(p);
-    if (hits.length === 1) return hits[0];
-    if (hits.length > 1) {
+    if (hits.length) {
       hits.sort((a, b) => Math.abs(a - i) - Math.abs(b - i));
       return hits[0];
     }
 
-    // Exact/normalized line match for old region O (single-line or multi-line)
     if (O.length > 0) {
-      if (i < L.length && same(L[i], O[0])) {
-        if (O.length === 1 || (i + O.length <= L.length && O.every((s, x) => same(L[i + x], s)))) {
-          return i;
-        }
-      }
       const lineMatches = [];
       for (let p = 0; p <= L.length - O.length; p++) {
-        if (O.every((s, x) => same(L[p + x], s))) {
-          lineMatches.push({ p, dist: Math.abs(p - i) });
-        }
+        if (O.every((s, x) => same(L[p + x], s))) lineMatches.push(p);
       }
-      if (lineMatches.length) {
-        lineMatches.sort((a, b) => a.dist - b.dist);
-        return lineMatches[0].p;
-      }
-      // Never jump to bottom/random line if old line isn't present in L
-      return null;
+      if (!lineMatches.length) return null;
+      lineMatches.sort((a, b) => Math.abs(a - i) - Math.abs(b - i));
+      return lineMatches[0];
     }
 
-    // Pure insertion (O.length === 0): clamp strictly to valid line index [0, L.length - 1]
-    if (L.length > 0 && N.length > 0) {
-      return Math.max(0, Math.min(i, L.length - 1));
+    // Pure insertion: anchor on a surviving neighbour line; otherwise refuse.
+    const cands = [];
+    if (ctxBefore.length) {
+      const b = ctxBefore[ctxBefore.length - 1];
+      for (let p = 1; p <= L.length; p++) if (same(L[p - 1], b)) cands.push(p);
     }
-    return null;
+    if (ctxAfter.length) {
+      for (let p = 0; p < L.length; p++) if (same(L[p], ctxAfter[0])) cands.push(p);
+    }
+    if (!cands.length) return null;
+    cands.sort((a, b) => Math.abs(a - i) - Math.abs(b - i));
+    return cands[0];
   };
 
-  const computeSpan = (L, loc, k) => {
-    if (!L.length) {
-      return { from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: N.join('\n') };
-    }
+  const computeSpan = (L, loc) => {
     const last = L.length - 1;
-    const safeLoc = Math.max(0, Math.min(loc, last));
     const ls = n => ({ line: n, ch: 0 });
     const le = n => ({ line: n, ch: (L[n] || '').length });
-    const effK = Math.max(1, k || 1);
-    const endLine = Math.min(last, safeLoc + effK - 1);
-    if (N.length > 0) {
-      return { from: ls(safeLoc), to: le(endLine), text: N.join('\n') };
+    if (!O.length) {
+      if (loc <= last) return { from: ls(loc), to: ls(loc), text: N.join('\n') + '\n' };
+      return { from: le(last), to: le(last), text: '\n' + N.join('\n') };
     }
-    if (safeLoc + effK <= last) {
-      return { from: ls(safeLoc), to: ls(safeLoc + effK), text: '' };
-    }
-    if (safeLoc > 0) {
-      return { from: le(safeLoc - 1), to: le(endLine), text: '' };
-    }
+    const endLine = Math.min(last, loc + O.length - 1);
+    if (N.length) return { from: ls(loc), to: le(endLine), text: N.join('\n') };
+    if (endLine < last) return { from: ls(loc), to: ls(endLine + 1), text: '' };
+    if (loc > 0) return { from: le(loc - 1), to: le(endLine), text: '' };
     return { from: ls(0), to: le(last), text: '' };
   };
   const toOffset = (L, p) => { let o = 0; for (let n = 0; n < p.line; n++) o += (L[n] || '').length + 1; return o + p.ch; };
@@ -640,15 +630,16 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
   const visible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const adapters = [];
 
+  // All adapters take offsets in the "\n"-normalised text, so CRLF models cannot shift the edit.
   try {
     (window.monaco?.editor?.getEditors?.() || []).forEach(ed => {
       const m = ed.getModel(); if (!m) return;
       adapters.push({ kind: 'monaco', el: ed.getDomNode(), text: () => m.getValue(),
-        applyOffsets(from, to, ins, _expected, line) {
-          const sp = m.getPositionAt(from);
-          const ep = m.getPositionAt(to);
-          ed.executeEdits('relay', [{ range: new window.monaco.Range(sp.lineNumber, sp.column, ep.lineNumber, ep.column), text: ins, forceMoveMarkers: true }]);
-          ed.revealLineInCenter((line ?? (sp.lineNumber - 1)) + 1);
+        applyOffsets(from, to, ins) {
+          const T = NL(m.getValue());
+          const sp = offToPos(T, from), ep = offToPos(T, to);
+          ed.executeEdits('relay', [{ range: new window.monaco.Range(sp.line + 1, sp.ch + 1, ep.line + 1, ep.ch + 1), text: ins, forceMoveMarkers: true }]);
+          ed.revealLineInCenterIfOutsideViewport?.(sp.line + 1);
         } });
     });
   } catch (e) {}
@@ -656,24 +647,23 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
   document.querySelectorAll('.CodeMirror').forEach(el => {
     const cm = el.CodeMirror; if (!cm) return;
     adapters.push({ kind: 'cm5', el, text: () => cm.getValue(),
-      applyOffsets(from, to, ins, _expected, line) {
-        const sp = cm.posFromIndex(from);
-        const ep = cm.posFromIndex(to);
-        cm.replaceRange(ins, sp, ep);
-        cm.scrollIntoView({ line: line ?? sp.line, ch: 0 }, 200);
+      applyOffsets(from, to, ins) {
+        const T = NL(cm.getValue());
+        const sp = offToPos(T, from), ep = offToPos(T, to);
+        cm.replaceRange(ins, { line: sp.line, ch: sp.ch }, { line: ep.line, ch: ep.ch });
+        cm.scrollIntoView({ line: sp.line, ch: sp.ch }, 80);
       } });
   });
 
   document.querySelectorAll('.ace_editor').forEach(el => {
     const ed = el.env && el.env.editor; if (!ed) return;
     adapters.push({ kind: 'ace', el, text: () => ed.getValue(),
-      applyOffsets(from, to, ins, _expected, line) {
+      applyOffsets(from, to, ins) {
         const T = NL(ed.getValue());
-        const sp = offToPos(T, from);
-        const ep = offToPos(T, to);
+        const sp = offToPos(T, from), ep = offToPos(T, to);
         const R = window.ace.require('ace/range').Range;
         ed.session.replace(new R(sp.line, sp.ch, ep.line, ep.ch), ins);
-        ed.scrollToLine((line ?? sp.line) + 1, true, true);
+        ed.scrollToLine(sp.line + 1, true, true);
       } });
   });
 
@@ -698,50 +688,48 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
     if (view) return { kind: 'cm6', el, text: () => view.state.doc.toString(),
       applyOffsets(from, to, ins) { view.dispatch({ changes: { from, to, insert: ins }, selection: { anchor: from + ins.length }, scrollIntoView: true }); } };
 
+    // Re-assert focus + selection on EVERY edit so a re-render cannot leave the caret at the bottom.
+    const setSel = (s, e) => {
+      const r = document.createRange();
+      r.setStart(s[0], s[1]); r.setEnd(e[0], e[1]);
+      const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      const n = r.startContainer;
+      (n.nodeType === 1 ? n : n.parentElement)?.scrollIntoView?.({ block: 'nearest' });
+    };
+    const run = (ins, nlCmd) => {
+      if (ins === '') return document.execCommand('delete');
+      if (ins === '\n') return document.execCommand(nlCmd);
+      return document.execCommand('insertText', false, ins);
+    };
+
     const kids = [...el.children];
-    if (kids.length && kids.every(c => /^(DIV|P|LI|PRE)$/.test(c.tagName)))
+    if (kids.length && kids.every(c => /^(DIV|P|LI|PRE)$/.test(c.tagName))) {
+      const inBlock = (blk, ch) => {
+        const w = document.createTreeWalker(blk, NodeFilter.SHOW_TEXT);
+        let acc = 0;
+        for (let n = w.nextNode(); n; n = w.nextNode()) {
+          if (ch <= acc + n.data.length) return [n, ch - acc];
+          acc += n.data.length;
+        }
+        return [blk, 0];
+      };
+      const blockPt = pos => {
+        const b = [...el.children]; let off = 0;
+        for (const blk of b) {
+          const len = blk.textContent.length;
+          if (pos <= off + len) return inBlock(blk, pos - off);
+          off += len + 1;
+        }
+        const last = b[b.length - 1];
+        return inBlock(last, last.textContent.length);
+      };
       return { kind: 'ce-blocks', el, text: () => [...el.children].map(c => c.textContent).join('\n'),
-        async applyBlocks(loc, lines) {
-          const b = [...el.children]; el.focus({ preventScroll: true });
-          b[loc].scrollIntoView({ block: 'center' });
-          for (let x = 0; x < lines.length; x++) {
-            const block = b[loc + x];
-            const oldLine = block.textContent;
-            const newLine = lines[x];
-            if (same(oldLine, newLine)) continue;
-            let p = 0;
-            while (p < oldLine.length && p < newLine.length && oldLine[p] === newLine[p]) p++;
-            let s = 0;
-            while (s < (oldLine.length - p) && s < (newLine.length - p) &&
-                   oldLine[oldLine.length - 1 - s] === newLine[newLine.length - 1 - s]) s++;
-            const { segs } = flat(block);
-            const at = pos => {
-              for (const g of segs) if (pos >= g.s && pos <= g.e) {
-                if (g.n) return [g.n, pos - g.s];
-              }
-              return [block, block.childNodes.length];
-            };
-            const r = document.createRange();
-            if (segs.length && segs.every(g => g.n)) {
-              r.setStart(...at(p));
-              r.setEnd(...at(oldLine.length - s));
-            } else {
-              r.selectNodeContents(block);
-            }
-            const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
-            const delta = (segs.length && segs.every(g => g.n)) ? newLine.slice(p, newLine.length - s) : newLine;
-            if (delta === '') {
-              document.execCommand('delete');
-            } else if (charDelayMs <= 0) {
-              document.execCommand('insertText', false, delta);
-            } else {
-              for (const ch of Array.from(delta)) {
-                document.execCommand('insertText', false, ch);
-                await sleep(charDelayMs);
-              }
-            }
-          }
+        applyOffsets(from, to, ins) {
+          el.focus({ preventScroll: true });
+          setSel(blockPt(from), blockPt(to));
+          run(ins, 'insertParagraph');
         } };
+    }
 
     return { kind: 'ce-flat', el, text: () => flat(el).t,
       applyOffsets(from, to, ins) {
@@ -755,10 +743,8 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
           return [el, el.childNodes.length];
         };
         el.focus({ preventScroll: true });
-        const r = document.createRange(); r.setStart(...at(from)); r.setEnd(...at(to));
-        const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r);
-        if (ins === '') document.execCommand('delete');
-        else document.execCommand('insertText', false, ins);
+        setSel(at(from), at(to));
+        run(ins, 'insertLineBreak');
       } };
   };
 
@@ -768,14 +754,13 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
     if (el.closest('.monaco-editor, .CodeMirror, .ace_editor')) return;
     if ('value' in el) {
       adapters.push({ kind: 'textcontrol', el, text: () => el.value,
-        applyOffsets(from, to, ins, expected, line) {
+        applyOffsets(from, to, ins) {
           const top = el.scrollTop;
           el.focus({ preventScroll: true });
-          const raw = el.value;
-          const normRaw = NL(raw);
+          const normRaw = NL(el.value);
           const safeFrom = Math.max(0, Math.min(from, normRaw.length));
           const safeTo = Math.max(safeFrom, Math.min(to, normRaw.length));
-          const updated = expected ?? (normRaw.slice(0, safeFrom) + ins + normRaw.slice(safeTo));
+          const updated = normRaw.slice(0, safeFrom) + ins + normRaw.slice(safeTo);
           el.setSelectionRange(safeFrom, safeTo);
           let ok = false;
           try { ok = ins === '' ? document.execCommand('delete') : document.execCommand('insertText', false, ins); } catch (e) {}
@@ -818,115 +803,82 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
   const { L, loc } = rank(a);
   if (loc === null) return { ok: false, reason: 'changed_region_not_found_or_ambiguous', diff };
   const before = L.join('\n');
+  const lineOff = n => { let o = 0; for (let x = 0; x < n; x++) o += L[x].length + 1; return o; };
 
-  if (a.applyBlocks) {
-    const blocks = [...a.el.children];
-    const targetCount = N.length;
-    const oldCount = Math.min(O.length, Math.max(0, blocks.length - loc));
-    if (targetCount > oldCount && blocks.length > 0) {
-      const template = blocks[Math.min(loc, blocks.length - 1)] || blocks[blocks.length - 1];
-      const insertRef = blocks[loc + oldCount] || null;
-      for (let extra = 0; extra < targetCount - oldCount; extra++) {
-        const clone = template.cloneNode(false);
-        a.el.insertBefore(clone, insertRef);
-      }
-    } else if (targetCount < oldCount) {
-      for (let rem = oldCount - 1; rem >= targetCount; rem--) {
-        const nodeToRemove = blocks[loc + rem];
-        if (nodeToRemove && nodeToRemove.parentNode === a.el) {
-          a.el.removeChild(nodeToRemove);
-        }
-      }
-    }
-    await a.applyBlocks(loc, N);
-  } else {
-    const span = computeSpan(L, loc, O.length);
-    const fullFrom = toOffset(L, span.from);
-    const fullTo = toOffset(L, span.to);
-    const oldSpan = before.slice(fullFrom, fullTo);
-    const newSpan = span.text;
-
-    // Trim unchanged prefix/suffix so only the changed characters/numbers are typed
+  // Smallest edit: common prefix/suffix trimmed (surrogate-pair safe), offsets in `before`.
+  const trim = (o, n, base) => {
     let p = 0;
-    while (p < oldSpan.length && p < newSpan.length && oldSpan[p] === newSpan[p]) p++;
+    while (p < o.length && p < n.length && o[p] === n[p]) p++;
+    if (p && /[\ud800-\udbff]/.test(o[p - 1])) p--;
     let s = 0;
-    while (s < (oldSpan.length - p) && s < (newSpan.length - p) &&
-           oldSpan[oldSpan.length - 1 - s] === newSpan[newSpan.length - 1 - s]) s++;
+    while (s < o.length - p && s < n.length - p && o[o.length - 1 - s] === n[n.length - 1 - s]) s++;
+    if (s && /[\udc00-\udfff]/.test(o[o.length - s])) s--;
+    return { from: base + p, to: base + o.length - s, ins: n.slice(p, n.length - s) };
+  };
 
-    const editFrom = fullFrom + p;
-    const editTo = fullTo - s;
-    const delta = newSpan.slice(p, newSpan.length - s);
-    const chars = Array.from(delta);
-
-    if (chars.length === 0) {
-      // Pure deletion: remove characters one by one from the end so it looks natural
-      const delChars = Array.from(oldSpan.slice(p, oldSpan.length - s));
-      if (charDelayMs <= 0 || delChars.length <= 1) {
-        const live = NL(a.text());
-        a.applyOffsets(editFrom, editTo, '', live.slice(0, editFrom) + live.slice(editTo), loc);
-      } else {
-        let endPos = editTo;
-        for (let k = delChars.length - 1; k >= 0; k--) {
-          const cLen = delChars[k].length;
-          const stepFrom = endPos - cLen;
-          const live = NL(a.text());
-          a.applyOffsets(stepFrom, endPos, '', live.slice(0, stepFrom) + live.slice(endPos), loc);
-          endPos = stepFrom;
-          if (k > 0) await sleep(charDelayMs);
-        }
-      }
-    } else if (charDelayMs <= 0) {
-      a.applyOffsets(editFrom, editTo, delta, before.slice(0, editFrom) + delta + before.slice(editTo), loc);
-    } else {
-      const lineStartOffset = (txt, lineIdx) => {
-        const lines = NL(txt).split('\n');
-        let off = 0;
-        const clamped = Math.max(0, Math.min(lineIdx, Math.max(0, lines.length - 1)));
-        for (let ln = 0; ln < clamped; ln++) off += (lines[ln] || '').length + 1;
-        return { off, lineText: lines[clamped] || '' };
-      };
-      const oldLineText = L[loc] ?? oldSpan;
-      const newLineText = N[0] ?? newSpan;
-      let lp = 0;
-      while (lp < oldLineText.length && lp < newLineText.length && oldLineText[lp] === newLineText[lp]) lp++;
-      let lsuf = 0;
-      while (lsuf < (oldLineText.length - lp) && lsuf < (newLineText.length - lp) &&
-             oldLineText[oldLineText.length - 1 - lsuf] === newLineText[newLineText.length - 1 - lsuf]) lsuf++;
-
-      let typedSoFar = '';
-      for (let k = 0; k < chars.length; k++) {
-        const ch = chars[k];
-        const live = NL(a.text());
-        const { off: lStart, lineText: curLine } = lineStartOffset(live, loc);
-        const insStart = lStart + Math.min(lp, curLine.length) + typedSoFar.length;
-        const insEnd = (k === 0)
-          ? Math.max(insStart, lStart + Math.max(insStart - lStart, curLine.length - lsuf))
-          : insStart;
-        const nextExpected = live.slice(0, insStart) + ch + live.slice(insEnd);
-        a.applyOffsets(insStart, insEnd, ch, nextExpected, loc);
-        typedSoFar += ch;
-        if (k < chars.length - 1) await sleep(charDelayMs);
-      }
+  const segs = [];
+  if (O.length && O.length === N.length) {
+    // same line count: edit only the lines that differ, each in place
+    for (let x = 0; x < N.length; x++) {
+      const cur = L[loc + x] ?? '';
+      if (same(cur, N[x])) continue;
+      segs.push(trim(cur, N[x], lineOff(loc + x)));
     }
+  } else {
+    const span = computeSpan(L, loc);
+    const fullFrom = toOffset(L, span.from), fullTo = toOffset(L, span.to);
+    segs.push(trim(before.slice(fullFrom, fullTo), span.text, fullFrom));
+  }
+  const todo = segs.filter(g => g.to > g.from || g.ins !== '');
+
+  // Execute: backspace the old characters one by one, then type the new ones one by one,
+  // `delayMs` apart (the saved speedMs). Abort if the live text ever differs from what we expect.
+  const sameDoc = (A, B) => A.length === B.length && A.every((s, x) => same(s, B[x]));
+  let doc = before, shift = 0, ops = 0;
+  const stamps = [];
+  const step = async (from, to, ins) => {
+    if (ops > 0 && delayMs > 0) await sleep(delayMs);
+    if (!sameDoc(NL(a.text()).split('\n'), doc.split('\n'))) throw new Error('editor_changed_during_repair');
+    a.applyOffsets(from, to, ins);
+    stamps.push(performance.now()); ops++;
+    doc = doc.slice(0, from) + ins + doc.slice(to);
+  };
+  const paceInfo = () => {
+    const gaps = stamps.slice(1).map((t, x) => t - stamps[x]);
+    return { speedMs: delayMs, ops,
+             gapMs: gaps.length ? { min: +Math.min(...gaps).toFixed(1), avg: +(gaps.reduce((s, g) => s + g, 0) / gaps.length).toFixed(1), max: +Math.max(...gaps).toFixed(1) } : null };
+  };
+  try {
+    for (const g of todo) {
+      const from = g.from + shift, to = g.to + shift;
+      const del = Array.from(before.slice(g.from, g.to));
+      let end = to;
+      for (let k = del.length - 1; k >= 0; k--) { await step(end - del[k].length, end, ''); end -= del[k].length; }
+      let at = from;
+      for (const ch of Array.from(g.ins)) { await step(at, at, ch); at += ch.length; }
+      shift += g.ins.length - (g.to - g.from);
+    }
+  } catch (e) {
+    return { ok: false, reason: String((e && e.message) || e), kind: a.kind, line: loc, diff, pace: paceInfo(), backup: before };
   }
 
   const after = NL(a.text()).split('\n');
   const expected = L.slice(0, loc).concat(N, L.slice(loc + O.length));
-  const verified = after.length === expected.length && expected.every((s, x) => same(s, after[x]));
-  return { ok: verified, verified, kind: a.kind, line: loc, diff, backup: verified ? undefined : before };
+  const verified = sameDoc(after, expected);
+  return { ok: verified, verified, kind: a.kind, line: loc, diff, edits: todo, pace: paceInfo(),
+           backup: verified ? undefined : before };
 }
 
-async function repairEdit(tabId, oldText, newText, { dryRun = false, charDelayMs = null } = {}) {
-  let effectiveDelayMs = charDelayMs;
-  if (typeof effectiveDelayMs !== 'number' || Number.isNaN(effectiveDelayMs)) {
-    try {
-      const cfg = await chrome.storage.local.get({ speedMs: 60 });
-      const parsed = Number(cfg.speedMs);
-      effectiveDelayMs = Number.isFinite(parsed) && parsed >= 0 ? parsed : 60;
-    } catch (_) {
-      effectiveDelayMs = 60;
-    }
-  }
+async function repairEdit(tabId, oldText, newText, { dryRun = false, charDelayMs = null, forceDelay = false } = {}) {
+  // The saved speedMs (default 60) is authoritative; a caller value only wins with forceDelay: true.
+  let effectiveDelayMs = 60;
+  try {
+    const cfg = await chrome.storage.local.get({ speedMs: 60 });
+    const parsed = Number(cfg.speedMs);
+    effectiveDelayMs = Number.isFinite(parsed) && parsed >= 0 ? parsed : 60;
+  } catch (_) {}
+  if (forceDelay && typeof charDelayMs === 'number' && Number.isFinite(charDelayMs) && charDelayMs >= 0) effectiveDelayMs = charDelayMs;
+  console.log('[repair] speedMs in use', effectiveDelayMs);
   try {
     const tab = await chrome.tabs.get(tabId);
     await chrome.windows.update(tab.windowId, { focused: true });
