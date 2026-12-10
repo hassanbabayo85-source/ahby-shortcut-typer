@@ -568,50 +568,34 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
     const hits = [];
     for (let p = 0; p <= L.length; p++) if (ok(p)) hits.push(p);
     if (hits.length === 1) return hits[0];
-    if (hits.length > 1) return null;
-
-    // Fallback for multi-line edits when exact 2-line boundary context shifts
-    const isMultiLine = O.length > 1 || N.length > 1;
-    if (!isMultiLine) return null;
-
-    const firstOld = O[0];
-    const lastOld = O[O.length - 1];
-    const candidates = [];
-    for (let p = 0; p < L.length; p++) {
-      if (firstOld !== undefined && !same(L[p], firstOld)) continue;
-      const endIdx = p + O.length - 1;
-      if (O.length > 1 && (endIdx >= L.length || !same(L[endIdx], lastOld))) continue;
-      const beforeOk = !ctxBefore.length ||
-        ctxBefore.some((s, idx) => L[p - ctxBefore.length + idx] !== undefined && same(L[p - ctxBefore.length + idx], s));
-      const afterOk = !ctxAfter.length ||
-        ctxAfter.some((s, idx) => L[p + O.length + idx] !== undefined && same(L[p + O.length + idx], s));
-      if (beforeOk || afterOk || O.length > 1) {
-        candidates.push({ p, dist: Math.abs(p - i) });
-      }
-    }
-    if (candidates.length) {
-      candidates.sort((a, b) => a.dist - b.dist);
-      return candidates[0].p;
+    if (hits.length > 1) {
+      hits.sort((a, b) => Math.abs(a - i) - Math.abs(b - i));
+      return hits[0];
     }
 
-    if (L.length > 0 && (O.length > 0 || N.length > 0)) {
-      // Match the closest line near `i` that shares tokens/words with O[0] or N[0]
-      const seed = (O[0] || N[0] || '').trim();
-      if (seed) {
-        const token = seed.split(/\s+/)[0];
-        let bestIdx = null;
-        let bestDist = Infinity;
-        for (let idx = 0; idx < L.length; idx++) {
-          if (L[idx].includes(token) || (token.length >= 2 && L[idx].toLowerCase().includes(token.toLowerCase()))) {
-            const d = Math.abs(idx - i);
-            if (d < bestDist) {
-              bestDist = d;
-              bestIdx = idx;
-            }
-          }
+    // Exact/normalized line match for old region O (single-line or multi-line)
+    if (O.length > 0) {
+      if (i < L.length && same(L[i], O[0])) {
+        if (O.length === 1 || (i + O.length <= L.length && O.every((s, x) => same(L[i + x], s)))) {
+          return i;
         }
-        if (bestIdx !== null) return bestIdx;
       }
+      const lineMatches = [];
+      for (let p = 0; p <= L.length - O.length; p++) {
+        if (O.every((s, x) => same(L[p + x], s))) {
+          lineMatches.push({ p, dist: Math.abs(p - i) });
+        }
+      }
+      if (lineMatches.length) {
+        lineMatches.sort((a, b) => a.dist - b.dist);
+        return lineMatches[0].p;
+      }
+      // Never jump to bottom/random line if old line isn't present in L
+      return null;
+    }
+
+    // Pure insertion (O.length === 0): clamp strictly to valid line index [0, L.length - 1]
+    if (L.length > 0 && N.length > 0) {
       return Math.max(0, Math.min(i, L.length - 1));
     }
     return null;
@@ -889,16 +873,33 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
     } else if (charDelayMs <= 0) {
       a.applyOffsets(editFrom, editTo, delta, before.slice(0, editFrom) + delta + before.slice(editTo), loc);
     } else {
-      // First character replaces [editFrom, editTo), remaining characters type one by one
-      let pos = editFrom;
-      let curEnd = editTo;
+      const lineStartOffset = (txt, lineIdx) => {
+        const lines = NL(txt).split('\n');
+        let off = 0;
+        const clamped = Math.max(0, Math.min(lineIdx, Math.max(0, lines.length - 1)));
+        for (let ln = 0; ln < clamped; ln++) off += (lines[ln] || '').length + 1;
+        return { off, lineText: lines[clamped] || '' };
+      };
+      const oldLineText = L[loc] ?? oldSpan;
+      const newLineText = N[0] ?? newSpan;
+      let lp = 0;
+      while (lp < oldLineText.length && lp < newLineText.length && oldLineText[lp] === newLineText[lp]) lp++;
+      let lsuf = 0;
+      while (lsuf < (oldLineText.length - lp) && lsuf < (newLineText.length - lp) &&
+             oldLineText[oldLineText.length - 1 - lsuf] === newLineText[newLineText.length - 1 - lsuf]) lsuf++;
+
+      let typedSoFar = '';
       for (let k = 0; k < chars.length; k++) {
         const ch = chars[k];
         const live = NL(a.text());
-        const nextExpected = live.slice(0, pos) + ch + live.slice(curEnd);
-        a.applyOffsets(pos, curEnd, ch, nextExpected, loc);
-        pos += ch.length;
-        curEnd = pos;
+        const { off: lStart, lineText: curLine } = lineStartOffset(live, loc);
+        const insStart = lStart + Math.min(lp, curLine.length) + typedSoFar.length;
+        const insEnd = (k === 0)
+          ? Math.max(insStart, lStart + Math.max(insStart - lStart, curLine.length - lsuf))
+          : insStart;
+        const nextExpected = live.slice(0, insStart) + ch + live.slice(insEnd);
+        a.applyOffsets(insStart, insEnd, ch, nextExpected, loc);
+        typedSoFar += ch;
         if (k < chars.length - 1) await sleep(charDelayMs);
       }
     }
