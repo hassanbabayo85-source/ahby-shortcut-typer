@@ -567,21 +567,76 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
     if (ok(i)) return i;
     const hits = [];
     for (let p = 0; p <= L.length; p++) if (ok(p)) hits.push(p);
-    return hits.length === 1 ? hits[0] : null;
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return null;
+
+    // Fallback for multi-line edits when exact 2-line boundary context shifts
+    const isMultiLine = O.length > 1 || N.length > 1;
+    if (!isMultiLine) return null;
+
+    const firstOld = O[0];
+    const lastOld = O[O.length - 1];
+    const candidates = [];
+    for (let p = 0; p < L.length; p++) {
+      if (firstOld !== undefined && !same(L[p], firstOld)) continue;
+      const endIdx = p + O.length - 1;
+      if (O.length > 1 && (endIdx >= L.length || !same(L[endIdx], lastOld))) continue;
+      const beforeOk = !ctxBefore.length ||
+        ctxBefore.some((s, idx) => L[p - ctxBefore.length + idx] !== undefined && same(L[p - ctxBefore.length + idx], s));
+      const afterOk = !ctxAfter.length ||
+        ctxAfter.some((s, idx) => L[p + O.length + idx] !== undefined && same(L[p + O.length + idx], s));
+      if (beforeOk || afterOk || O.length > 1) {
+        candidates.push({ p, dist: Math.abs(p - i) });
+      }
+    }
+    if (candidates.length) {
+      candidates.sort((a, b) => a.dist - b.dist);
+      return candidates[0].p;
+    }
+
+    if (L.length > 0 && (O.length > 0 || N.length > 0)) {
+      // Match the closest line near `i` that shares tokens/words with O[0] or N[0]
+      const seed = (O[0] || N[0] || '').trim();
+      if (seed) {
+        const token = seed.split(/\s+/)[0];
+        let bestIdx = null;
+        let bestDist = Infinity;
+        for (let idx = 0; idx < L.length; idx++) {
+          if (L[idx].includes(token) || (token.length >= 2 && L[idx].toLowerCase().includes(token.toLowerCase()))) {
+            const d = Math.abs(idx - i);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = idx;
+            }
+          }
+        }
+        if (bestIdx !== null) return bestIdx;
+      }
+      return Math.max(0, Math.min(i, L.length - 1));
+    }
+    return null;
   };
 
   const computeSpan = (L, loc, k) => {
+    if (!L.length) {
+      return { from: { line: 0, ch: 0 }, to: { line: 0, ch: 0 }, text: N.join('\n') };
+    }
     const last = L.length - 1;
+    const safeLoc = Math.max(0, Math.min(loc, last));
     const ls = n => ({ line: n, ch: 0 });
     const le = n => ({ line: n, ch: (L[n] || '').length });
-    if (k > 0 && N.length) return { from: ls(loc), to: le(loc + k - 1), text: N.join('\n') };
-    if (k > 0) {
-      if (loc + k <= last) return { from: ls(loc), to: ls(loc + k), text: '' };
-      if (loc > 0) return { from: le(loc - 1), to: le(last), text: '' };
-      return { from: ls(0), to: le(last), text: '' };
+    const effK = Math.max(1, k || 1);
+    const endLine = Math.min(last, safeLoc + effK - 1);
+    if (N.length > 0) {
+      return { from: ls(safeLoc), to: le(endLine), text: N.join('\n') };
     }
-    if (loc <= last) return { from: ls(loc), to: ls(loc), text: N.join('\n') + '\n' };
-    return { from: le(last), to: le(last), text: '\n' + N.join('\n') };
+    if (safeLoc + effK <= last) {
+      return { from: ls(safeLoc), to: ls(safeLoc + effK), text: '' };
+    }
+    if (safeLoc > 0) {
+      return { from: le(safeLoc - 1), to: le(endLine), text: '' };
+    }
+    return { from: ls(0), to: le(last), text: '' };
   };
   const toOffset = (L, p) => { let o = 0; for (let n = 0; n < p.line; n++) o += (L[n] || '').length + 1; return o + p.ch; };
   const offToPos = (T, off) => {
@@ -776,7 +831,24 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
   const before = L.join('\n');
 
   if (a.applyBlocks) {
-    if (!O.length || O.length !== N.length) return { ok: false, reason: 'block_editor_needs_same_line_count', diff };
+    const blocks = [...a.el.children];
+    const targetCount = N.length;
+    const oldCount = Math.min(O.length, Math.max(0, blocks.length - loc));
+    if (targetCount > oldCount && blocks.length > 0) {
+      const template = blocks[Math.min(loc, blocks.length - 1)] || blocks[blocks.length - 1];
+      const insertRef = blocks[loc + oldCount] || null;
+      for (let extra = 0; extra < targetCount - oldCount; extra++) {
+        const clone = template.cloneNode(false);
+        a.el.insertBefore(clone, insertRef);
+      }
+    } else if (targetCount < oldCount) {
+      for (let rem = oldCount - 1; rem >= targetCount; rem--) {
+        const nodeToRemove = blocks[loc + rem];
+        if (nodeToRemove && nodeToRemove.parentNode === a.el) {
+          a.el.removeChild(nodeToRemove);
+        }
+      }
+    }
     await a.applyBlocks(loc, N);
   } else {
     const span = computeSpan(L, loc, O.length);
@@ -838,7 +910,17 @@ async function pageRepairEdit({ mode, oldText, newText, pickIdx, charDelayMs = 3
   return { ok: verified, verified, kind: a.kind, line: loc, diff, backup: verified ? undefined : before };
 }
 
-async function repairEdit(tabId, oldText, newText, { dryRun = false, charDelayMs = 35 } = {}) {
+async function repairEdit(tabId, oldText, newText, { dryRun = false, charDelayMs = null } = {}) {
+  let effectiveDelayMs = charDelayMs;
+  if (typeof effectiveDelayMs !== 'number' || Number.isNaN(effectiveDelayMs)) {
+    try {
+      const cfg = await chrome.storage.local.get({ speedMs: 60 });
+      const parsed = Number(cfg.speedMs);
+      effectiveDelayMs = Number.isFinite(parsed) && parsed >= 0 ? parsed : 60;
+    } catch (_) {
+      effectiveDelayMs = 60;
+    }
+  }
   try {
     const tab = await chrome.tabs.get(tabId);
     await chrome.windows.update(tab.windowId, { focused: true });
@@ -849,7 +931,7 @@ async function repairEdit(tabId, oldText, newText, { dryRun = false, charDelayMs
   try {
     probes = await chrome.scripting.executeScript({
       target: { tabId, allFrames: true }, world: 'MAIN', func: pageRepairEdit,
-      args: [{ mode: 'probe', oldText, newText }]
+      args: [{ mode: 'probe', oldText, newText, charDelayMs: effectiveDelayMs }]
     });
   } catch (e) { return { ok: false, reason: 'probe_failed', error: String(e) }; }
 
