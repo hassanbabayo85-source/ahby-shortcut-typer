@@ -1151,6 +1151,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 });
 
 // === AHBY_CTRL_A_ACTIVE_BOX ===
+async function __ahbyGetRelayConfig() {
+  const data = await chrome.storage.local.get({
+    localRelayUrl: "http://127.0.0.1:8787",
+    roomId: "ahby-room-1"
+  });
+  const url = (data.localRelayUrl && String(data.localRelayUrl).trim().replace(/\/+$/, "")) || "http://127.0.0.1:8787";
+  const room = (data.roomId && String(data.roomId).trim()) || "ahby-room-1";
+  return { localRelayUrl: url, roomId: room };
+}
 let __ahbyLastCtrlANonce = "";
 let __ahbyCtrlABusy = false;
 
@@ -1247,7 +1256,7 @@ async function __ahbyPollCtrlASignal() {
   if (__ahbyCtrlABusy) return;
   __ahbyCtrlABusy = true;
   try {
-    const cfg = await getLocalRelayConfig();
+    const cfg = await __ahbyGetRelayConfig();
     const res = await fetch(`${cfg.localRelayUrl}/state?room_id=${encodeURIComponent(cfg.roomId)}`, { cache: "no-store" });
     if (!res.ok) return;
     const st = await res.json();
