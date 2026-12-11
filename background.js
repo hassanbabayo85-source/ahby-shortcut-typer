@@ -1176,16 +1176,8 @@ function __ahbyExtractFromFocusedOrSelected() {
 
   function readEditable(el) {
     if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-      try { el.focus(); el.select(); } catch (_) {}
       return String(el.value || "");
     }
-    try {
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      const sel = window.getSelection();
-      sel.removeAllRanges();
-      sel.addRange(range);
-    } catch (_) {}
     return String(el.innerText || el.textContent || "");
   }
 
