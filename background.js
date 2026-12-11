@@ -1152,43 +1152,100 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
 // === AHBY_CTRL_A_ACTIVE_BOX ===
 let __ahbyLastCtrlANonce = "";
+let __ahbyCtrlABusy = false;
 
-async function __ahbyCaptureActiveBoxOnPC(localRelayUrl, roomId) {
-  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!tab || !tab.id) throw new Error("No active tab on PC");
-  const results = await chrome.scripting.executeScript({
-    target: { tabId: tab.id },
-    func: () => {
-      const el = document.activeElement;
-      let text = "";
-      if (el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && /^(text|search|email|url|tel|password)$/i.test(el.type || "text")))) {
-        try { el.focus(); el.select(); } catch (_) {}
-        text = String(el.value || "");
-      } else if (el && el.isContentEditable) {
-        try {
-          const range = document.createRange();
-          range.selectNodeContents(el);
-          const sel = window.getSelection();
-          sel.removeAllRanges();
-          sel.addRange(range);
-        } catch (_) {}
-        text = String(el.innerText || el.textContent || "");
-      } else {
-        const sel = window.getSelection ? String(window.getSelection()) : "";
-        text = sel.trim() ? sel : String((document.body && document.body.innerText) || "");
-      }
-      return { text, url: window.location.href };
+function __ahbyExtractFromFocusedOrSelected() {
+  function isEditable(el) {
+    if (!el) return false;
+    if (el.tagName === "TEXTAREA") return true;
+    if (el.tagName === "INPUT") {
+      const t = String(el.type || "text").toLowerCase();
+      return !["button", "submit", "reset", "checkbox", "radio", "file", "hidden", "image", "range", "color"].includes(t);
     }
-  });
-  const extracted = (results && results[0] && results[0].result) || { text: "", url: tab.url || "" };
-  if (!extracted.text || !extracted.text.trim()) {
-    throw new Error("Active box on PC is empty");
+    return Boolean(el.isContentEditable);
   }
-  await pushCaptureToLocalRelay(localRelayUrl, roomId, extracted);
-  return extracted.text.length;
+
+  function readEditable(el) {
+    if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
+      try { el.focus(); el.select(); } catch (_) {}
+      return String(el.value || "");
+    }
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (_) {}
+    return String(el.innerText || el.textContent || "");
+  }
+
+  let active = document.activeElement;
+  while (active && active.shadowRoot && active.shadowRoot.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+
+  if (isEditable(active)) {
+    const txt = readEditable(active);
+    if (txt.trim()) return { ok: true, text: txt, source: "activeElement:" + active.tagName.toLowerCase(), url: window.location.href };
+  }
+
+  const selText = window.getSelection ? String(window.getSelection()) : "";
+  if (selText.trim()) {
+    return { ok: true, text: selText, source: "selection", url: window.location.href };
+  }
+
+  const editables = Array.from(document.querySelectorAll("textarea, input, [contenteditable='true'], [contenteditable='']")).filter(isEditable);
+  for (const cand of editables) {
+    const val = (cand.tagName === "TEXTAREA" || cand.tagName === "INPUT") ? String(cand.value || "") : String(cand.innerText || cand.textContent || "");
+    if (val.trim()) {
+      const txt = readEditable(cand);
+      return { ok: true, text: txt, source: "firstNonEmptyEditable:" + cand.tagName.toLowerCase(), url: window.location.href };
+    }
+  }
+
+  return { ok: false, text: "", source: "none", url: window.location.href };
 }
 
-setInterval(async () => {
+async function __ahbyCaptureActiveBoxOnPC(localRelayUrl, roomId) {
+  const tabs = await chrome.tabs.query({ active: true });
+  const candidates = (tabs || []).filter((t) => {
+    if (!t || !t.id || !t.url) return false;
+    if (t.url.startsWith("chrome://") || t.url.startsWith("brave://") || t.url.startsWith("edge://") || t.url.startsWith("about:")) return false;
+    if (t.url.includes(":8787")) return false;
+    return true;
+  });
+
+  candidates.sort((a, b) => Number(Boolean(b.lastFocusedWindow)) - Number(Boolean(a.lastFocusedWindow)));
+  if (!candidates.length) throw new Error("No eligible browser tab found on PC");
+
+  let chosen = null;
+  for (const tab of candidates) {
+    try {
+      const frames = await chrome.scripting.executeScript({
+        target: { tabId: tab.id, allFrames: true },
+        func: __ahbyExtractFromFocusedOrSelected
+      });
+      const hits = (frames || []).map((f) => f && f.result).filter((r) => r && r.ok && r.text && r.text.trim());
+      if (hits.length) {
+        const activeHit = hits.find((h) => String(h.source || "").startsWith("activeElement:")) || hits[0];
+        chosen = { text: activeHit.text, url: activeHit.url || tab.url, source: activeHit.source };
+        break;
+      }
+    } catch (_) {}
+  }
+
+  if (!chosen || !chosen.text.trim()) {
+    throw new Error("No text found in focused input/textarea or selection on PC");
+  }
+
+  await pushCaptureToLocalRelay(localRelayUrl, roomId, { text: chosen.text, url: chosen.url });
+  return { chars: chosen.text.length, source: chosen.source };
+}
+
+async function __ahbyPollCtrlASignal() {
+  if (__ahbyCtrlABusy) return;
+  __ahbyCtrlABusy = true;
   try {
     const cfg = await getLocalRelayConfig();
     const res = await fetch(`${cfg.localRelayUrl}/state?room_id=${encodeURIComponent(cfg.roomId)}`, { cache: "no-store" });
@@ -1197,10 +1254,28 @@ setInterval(async () => {
     const nonce = String((st && st.ctrl_a_nonce) || "");
     if (nonce && nonce !== __ahbyLastCtrlANonce) {
       __ahbyLastCtrlANonce = nonce;
-      const chars = await __ahbyCaptureActiveBoxOnPC(cfg.localRelayUrl, cfg.roomId);
-      console.log("[AHBY] Captured active box via Ctrl+A signal, chars:", chars);
+      const info = await __ahbyCaptureActiveBoxOnPC(cfg.localRelayUrl, cfg.roomId);
+      console.log("[AHBY] Ctrl+A captured active box:", info);
     }
   } catch (err) {
-    console.warn("[AHBY] Ctrl+A active box poll note:", err && err.message ? err.message : err);
+    console.warn("[AHBY] Ctrl+A active box note:", err && err.message ? err.message : err);
+  } finally {
+    __ahbyCtrlABusy = false;
   }
-}, 1000);
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.alarms.create("ahby_ctrl_a_keepalive", { periodInMinutes: 0.25 });
+});
+chrome.runtime.onStartup.addListener(() => {
+  chrome.alarms.create("ahby_ctrl_a_keepalive", { periodInMinutes: 0.25 });
+  __ahbyPollCtrlASignal();
+});
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm && alarm.name === "ahby_ctrl_a_keepalive") {
+    __ahbyPollCtrlASignal();
+  }
+});
+
+setInterval(__ahbyPollCtrlASignal, 800);
+__ahbyPollCtrlASignal();
