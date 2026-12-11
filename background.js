@@ -1149,3 +1149,58 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 });
+
+// === AHBY_CTRL_A_ACTIVE_BOX ===
+let __ahbyLastCtrlANonce = "";
+
+async function __ahbyCaptureActiveBoxOnPC(localRelayUrl, roomId) {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!tab || !tab.id) throw new Error("No active tab on PC");
+  const results = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: () => {
+      const el = document.activeElement;
+      let text = "";
+      if (el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && /^(text|search|email|url|tel|password)$/i.test(el.type || "text")))) {
+        try { el.focus(); el.select(); } catch (_) {}
+        text = String(el.value || "");
+      } else if (el && el.isContentEditable) {
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        } catch (_) {}
+        text = String(el.innerText || el.textContent || "");
+      } else {
+        const sel = window.getSelection ? String(window.getSelection()) : "";
+        text = sel.trim() ? sel : String((document.body && document.body.innerText) || "");
+      }
+      return { text, url: window.location.href };
+    }
+  });
+  const extracted = (results && results[0] && results[0].result) || { text: "", url: tab.url || "" };
+  if (!extracted.text || !extracted.text.trim()) {
+    throw new Error("Active box on PC is empty");
+  }
+  await pushCaptureToLocalRelay(localRelayUrl, roomId, extracted);
+  return extracted.text.length;
+}
+
+setInterval(async () => {
+  try {
+    const cfg = await getLocalRelayConfig();
+    const res = await fetch(`${cfg.localRelayUrl}/state?room_id=${encodeURIComponent(cfg.roomId)}`, { cache: "no-store" });
+    if (!res.ok) return;
+    const st = await res.json();
+    const nonce = String((st && st.ctrl_a_nonce) || "");
+    if (nonce && nonce !== __ahbyLastCtrlANonce) {
+      __ahbyLastCtrlANonce = nonce;
+      const chars = await __ahbyCaptureActiveBoxOnPC(cfg.localRelayUrl, cfg.roomId);
+      console.log("[AHBY] Captured active box via Ctrl+A signal, chars:", chars);
+    }
+  } catch (err) {
+    console.warn("[AHBY] Ctrl+A active box poll note:", err && err.message ? err.message : err);
+  }
+}, 1000);
