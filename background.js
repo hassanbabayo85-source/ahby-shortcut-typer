@@ -1350,3 +1350,132 @@ async function __ahbyPollPageCaptureSignal() {
 
 setInterval(__ahbyPollPageCaptureSignal, 800);
 __ahbyPollPageCaptureSignal();
+
+// === AHBY_SCREENSHOT_2UP_SIGNAL ===
+let __ahbyLastShotNonce = "";
+let __ahbyShotBusy = false;
+
+async function __ahbyDataUrlToBitmap(dataUrl) {
+  const res = await fetch(dataUrl);
+  const blob = await res.blob();
+  return await createImageBitmap(blob);
+}
+
+async function __ahbyBuild2UpImage(topDataUrl, bottomDataUrl) {
+  const topBmp = await __ahbyDataUrlToBitmap(topDataUrl);
+  if (!bottomDataUrl || typeof OffscreenCanvas === "undefined") {
+    if (typeof OffscreenCanvas === "undefined") return topDataUrl;
+    const c = new OffscreenCanvas(topBmp.width, topBmp.height);
+    const ctx = c.getContext("2d");
+    ctx.drawImage(topBmp, 0, 0);
+    const blob = await c.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+    const buf = await blob.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return "data:image/jpeg;base64," + btoa(bin);
+  }
+
+  const botBmp = await __ahbyDataUrlToBitmap(bottomDataUrl);
+  const gap = 8;
+  const w = topBmp.width + gap + botBmp.width;
+  const h = Math.max(topBmp.height, botBmp.height);
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#0f172a";
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(topBmp, 0, 0);
+  ctx.drawImage(botBmp, topBmp.width + gap, 0);
+
+  const outBlob = await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+  const outBuf = await outBlob.arrayBuffer();
+  const bytes = new Uint8Array(outBuf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return "data:image/jpeg;base64," + btoa(bin);
+}
+
+async function __ahbyCapture2UpOnPC(localRelayUrl, roomId, nonce) {
+  const tabs = await chrome.tabs.query({ active: true });
+  const candidates = (tabs || []).filter((t) => {
+    if (!t || !t.id || !t.url) return false;
+    if (t.url.startsWith("chrome://") || t.url.startsWith("brave://") || t.url.startsWith("edge://") || t.url.startsWith("about:")) return false;
+    if (t.url.includes(":8787")) return false;
+    return true;
+  });
+
+  candidates.sort((a, b) => Number(Boolean(b.lastFocusedWindow)) - Number(Boolean(a.lastFocusedWindow)));
+  if (!candidates.length) throw new Error("No eligible browser tab found for screenshot");
+
+  const tab = candidates[0];
+  const metricsRes = await chrome.scripting.executeScript({
+    target: { tabId: tab.id },
+    func: () => ({
+      scrollY: window.scrollY || window.pageYOffset || 0,
+      scrollHeight: Math.max(document.body ? document.body.scrollHeight : 0, document.documentElement ? document.documentElement.scrollHeight : 0),
+      clientHeight: window.innerHeight || (document.documentElement ? document.documentElement.clientHeight : 0)
+    })
+  });
+  const m = (metricsRes && metricsRes[0] && metricsRes[0].result) || { scrollY: 0, scrollHeight: 0, clientHeight: 0 };
+  const isTall = m.scrollHeight > (m.clientHeight + 120);
+
+  if (isTall) {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => window.scrollTo(0, 0) });
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  const topShot = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+
+  let bottomShot = "";
+  if (isTall) {
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => window.scrollTo(0, Math.max(0, document.documentElement.scrollHeight - window.innerHeight))
+    });
+    await new Promise((r) => setTimeout(r, 140));
+    bottomShot = await chrome.tabs.captureVisibleTab(tab.windowId, { format: "png" });
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: (y) => window.scrollTo(0, y),
+      args: [m.scrollY]
+    });
+  }
+
+  const finalDataUrl = await __ahbyBuild2UpImage(topShot, bottomShot);
+  const resp = await fetch(`${localRelayUrl}/screenshot`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      room_id: roomId,
+      screenshot_nonce: nonce,
+      screenshot_data_url: finalDataUrl,
+      screenshot_at: new Date().toISOString()
+    })
+  });
+  if (!resp.ok) throw new Error("Screenshot upload HTTP " + resp.status);
+  return { tall: isTall, bytes: finalDataUrl.length };
+}
+
+async function __ahbyPollScreenshotSignal() {
+  if (__ahbyShotBusy) return;
+  __ahbyShotBusy = true;
+  try {
+    const cfg = await __ahbyGetRelayConfig();
+    const res = await fetch(`${cfg.localRelayUrl}/state?room_id=${encodeURIComponent(cfg.roomId)}`, { cache: "no-store" });
+    if (!res.ok) return;
+    const st = await res.json();
+    const nonce = String((st && st.screenshot_nonce) || "");
+    const hasImg = Boolean(st && st.screenshot_data_url);
+    if (nonce && !hasImg && nonce !== __ahbyLastShotNonce) {
+      __ahbyLastShotNonce = nonce;
+      const info = await __ahbyCapture2UpOnPC(cfg.localRelayUrl, cfg.roomId, nonce);
+      console.log("[AHBY] Screenshot captured & pushed:", info);
+    }
+  } catch (err) {
+    console.warn("[AHBY] Screenshot poll note:", err && err.message ? err.message : err);
+  } finally {
+    __ahbyShotBusy = false;
+  }
+}
+
+setInterval(__ahbyPollScreenshotSignal, 900);
+__ahbyPollScreenshotSignal();
