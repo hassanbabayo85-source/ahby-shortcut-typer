@@ -1280,3 +1280,73 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 setInterval(__ahbyPollCtrlASignal, 800);
 __ahbyPollCtrlASignal();
+
+// === AHBY_PAGE_CAPTURE_SIGNAL ===
+let __ahbyLastPageCaptureNonce = "";
+let __ahbyPageCaptureBusy = false;
+
+async function __ahbyCaptureFullPageOnPC(localRelayUrl, roomId) {
+  const tabs = await chrome.tabs.query({ active: true });
+  const candidates = (tabs || []).filter((t) => {
+    if (!t || !t.id || !t.url) return false;
+    if (t.url.startsWith("chrome://") || t.url.startsWith("brave://") || t.url.startsWith("edge://") || t.url.startsWith("about:")) return false;
+    if (t.url.includes(":8787")) return false;
+    return true;
+  });
+
+  candidates.sort((a, b) => Number(Boolean(b.lastFocusedWindow)) - Number(Boolean(a.lastFocusedWindow)));
+  if (!candidates.length) throw new Error("No eligible browser tab found on PC");
+
+  let best = null;
+  for (const tab of candidates) {
+    try {
+      const frames = await chrome.scripting.executeScript({
+        target: { tabId: tab.id, allFrames: true },
+        func: () => {
+          const raw = (document.body && (document.body.innerText || document.body.textContent)) || "";
+          const cleaned = String(raw).replace(/\n{3,}/g, "\n\n").trim();
+          return { text: cleaned, url: window.location.href };
+        }
+      });
+      const pieces = (frames || [])
+        .map((f) => f && f.result && f.result.text ? String(f.result.text).trim() : "")
+        .filter(Boolean);
+      const joined = pieces.join("\n\n").trim();
+      if (joined) {
+        best = { text: joined, url: (frames[0] && frames[0].result && frames[0].result.url) || tab.url };
+        break;
+      }
+    } catch (_) {}
+  }
+
+  if (!best || !best.text.trim()) {
+    throw new Error("No page text found on active PC tab");
+  }
+
+  await pushCaptureToLocalRelay(localRelayUrl, roomId, { text: best.text, url: best.url });
+  return best.text.length;
+}
+
+async function __ahbyPollPageCaptureSignal() {
+  if (__ahbyPageCaptureBusy) return;
+  __ahbyPageCaptureBusy = true;
+  try {
+    const cfg = await __ahbyGetRelayConfig();
+    const res = await fetch(`${cfg.localRelayUrl}/state?room_id=${encodeURIComponent(cfg.roomId)}`, { cache: "no-store" });
+    if (!res.ok) return;
+    const st = await res.json();
+    const nonce = String((st && st.page_capture_nonce) || "");
+    if (nonce && nonce !== __ahbyLastPageCaptureNonce) {
+      __ahbyLastPageCaptureNonce = nonce;
+      const chars = await __ahbyCaptureFullPageOnPC(cfg.localRelayUrl, cfg.roomId);
+      console.log("[AHBY] Full page capture pushed via UI button, chars:", chars);
+    }
+  } catch (err) {
+    console.warn("[AHBY] Page capture poll note:", err && err.message ? err.message : err);
+  } finally {
+    __ahbyPageCaptureBusy = false;
+  }
+}
+
+setInterval(__ahbyPollPageCaptureSignal, 800);
+__ahbyPollPageCaptureSignal();
