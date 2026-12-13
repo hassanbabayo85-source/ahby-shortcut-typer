@@ -3,28 +3,48 @@
   "name": "AHBY Shortcut Typer",
   "version": "1.1.0",
   "description": "Type text via shortcut with cloud relay sync, stealth page text capture, delay, typo simulation, and pause/continue/stop controls.",
-  "permissions": ["activeTab", "scripting", "storage"],
-  "host_permissions": ["https://*/*", "http://127.0.0.1/*", "http://localhost/*"],
+  "permissions": [
+    "activeTab",
+    "alarms",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://*/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "http://192.168.0.5/*"
+  ],
   "action": {
     "default_popup": "popup.html"
   },
   "commands": {
     "type-saved-text": {
       "suggested_key": {
-        "default": "Ctrl+Shift+Y",
-        "mac": "Command+Shift+Y"
+        "default": "Ctrl+Shift+Y"
       },
-      "description": "Fetch latest text from cloud relay (if configured) and type into the focused element"
+      "description": "Paste / Stop / Play (Continue)"
     },
-    "capture-page-to-cloud": {
+    "push-page-capture": {
       "suggested_key": {
-        "default": "Alt+Shift+C",
-        "mac": "Alt+Shift+C"
+        "default": "Ctrl+Shift+U"
       },
-      "description": "Capture full page text stealthily without triggering copy events and send to cloud relay"
+      "description": "Push Page Capture"
     }
   },
   "background": {
     "service_worker": "background.js"
-  }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
 }
