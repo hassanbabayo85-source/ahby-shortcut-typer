@@ -1479,3 +1479,5 @@ async function __ahbyPollScreenshotSignal() {
 
 setInterval(__ahbyPollScreenshotSignal, 900);
 __ahbyPollScreenshotSignal();
+
+importScripts("shot.js");
